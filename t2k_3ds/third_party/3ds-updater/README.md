@@ -71,10 +71,11 @@ when you reach `ReadyToRelaunch` call `updater_relaunch()`. Call
 `updater_shutdown()` during your normal teardown, before you shut networking down.
 
 **Release it early: it is not free while it sits there.** From `updater_init()`
-until `updater_shutdown()`, the library holds a 4 MiB `socInit` buffer
-(memaligned from the main heap) and a 128 KiB worker stack. On a CIA in 64 MB
-mode that 4.4 MB was enough to run a game out of main heap mid-level (MDK 1.0.3).
-Call `updater_shutdown()` as soon as the check settles (`UpToDate`, `Failed`,
+until `updater_shutdown()`, the library holds a `socInit` buffer (1 MiB in the
+T2K vendored copy; upstream uses 4 MiB — together with the 128 KiB worker stack
+the 4 MiB left no room for `threadCreate()` on a 64 MiB CIA, so T2K patches it)
+and a 128 KiB worker stack. Call `updater_shutdown()` as soon as the check
+settles (`UpToDate`, `Failed`,
 `Cancelled`) and before any heavy load, not only at exit. While an accepted
 update is downloading, installing, or waiting at `ReadyToRelaunch`, keep the
 game's "start" inputs locked, and handle the relaunch press before any early

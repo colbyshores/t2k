@@ -501,8 +501,11 @@ $(VERSION_HDR): $(CIA_DIR)/VERSION $(CURDIR)/tools/cia_version.py | $(BUILD)
 # The updater's host seam reads the version triple out of that header.
 $(BUILD)/updater_3ds_host.o: $(VERSION_HDR)
 
-# The vendored updater is upstream code kept VERBATIM, so it can be
-# re-vendored from its own repository without a merge. Its warnings are
+# The vendored updater is upstream code with ONE T2K patch kept in-tree:
+# SOC_BUFFER_SIZE 4 MiB -> 1 MiB so the 128 KiB worker thread fits the 64 MiB
+# application heap (upstream 4 MiB made threadCreate fail on device), plus
+# the free-app-KB figure in the threadCreate-failure log and the amExit on
+# that path. Re-vendoring upstream must re-apply that patch. Its warnings are
 # upstream's, not ours: the deprecated curl option it uses is still what this
 # portlib ships, and the rest are style noise. Silenced HERE, for that one
 # object, so the tree's own warnings keep their meaning.

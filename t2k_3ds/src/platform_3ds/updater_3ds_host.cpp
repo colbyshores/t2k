@@ -74,7 +74,6 @@ bool g_up = false;
 // to Downloading only on its worker's next poll (25 ms), so busy() counts
 // the request itself, closing that window for the menu's lock.
 bool g_installAsked = false;
-char g_versionText[24] = "";
 
 // T2K's release endpoints. archive.org is PRIMARY (the item carries the
 // published CIA); GitHub is the FALLBACK, consulted only when archive.org
@@ -187,9 +186,6 @@ State state() {
 void startInstall() {
 #ifdef THREEDS_UPDATER
     if (!g_up) return;
-    UpdaterResult result;
-    updater_get_result(&result);
-    std::snprintf(g_versionText, sizeof(g_versionText), "%s", result.version);
     g_installAsked = true;
     updater_start_install();
 #endif
@@ -205,17 +201,6 @@ void relaunchNow() {
 #ifdef THREEDS_UPDATER
     if (g_up) updater_relaunch();
 #endif
-}
-
-void progress(uint64_t* done, uint64_t* total) {
-#ifdef THREEDS_UPDATER
-    if (g_up) {
-        updater_get_progress(done, total);
-        return;
-    }
-#endif
-    if (done) *done = 0;
-    if (total) *total = 0;
 }
 
 const char* statusText() {
@@ -272,30 +257,6 @@ const char* statusText() {
     return line;
 #else
     return "";
-#endif
-}
-
-const char* errorText() {
-#ifdef THREEDS_UPDATER
-    static char text[80] = "";
-    if (!g_up) return "";
-    UpdaterResult result;
-    updater_get_result(&result);
-    std::snprintf(text, sizeof(text), "%s", result.error_text);
-    return text;
-#else
-    return "";
-#endif
-}
-
-int32_t errorCode() {
-#ifdef THREEDS_UPDATER
-    if (!g_up) return 0;
-    UpdaterResult result;
-    updater_get_result(&result);
-    return (int32_t)result.error;
-#else
-    return 0;
 #endif
 }
 

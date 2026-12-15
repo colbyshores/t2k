@@ -16,17 +16,22 @@ The published build is a single Nintendo 3DS CIA, hosted on archive.org.
 | Item page | <https://archive.org/details/t2k-3ds> |
 | FBI QR code | <https://archive.org/download/t2k-3ds/t2k_cia_qr.png> |
 | Size | 230,126,528 bytes (219.5 MiB) |
-| SHA-256 | `5ad3fc6683b4f10ba980cea22d7d03194cf24ea1b18643a33534dedd9f8871e1` |
+| SHA-256 | `570df95dd9d9de6a6ae510e0cd816db6ff81d7e429870014ec7647090422eba6` |
 
-The size and hash above are for the **currently published build**, tagged [`v1.07`](https://github.com/colbyshores/t2k/releases/tag/v1.07) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA is repackaged for each release; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
+The size and hash above are for the **currently published build**, tagged [`v1.09`](https://github.com/colbyshores/t2k/releases/tag/v1.10) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA is repackaged for each release; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
 
 **Performance in stereoscopic 3D:** approximately 25–30 fps on Old 3DS and 50–60 fps on New 3DS.
 
 To put the CIA on a console, see [Installing on hardware](#installing-on-hardware). To build it yourself instead, see [Building from scratch](#building-from-scratch) — the prebuilt download above is 3DS only.
 
+## What's new in v1.10
+
+- Updater status messages (`CHECKING`, `UPDATE READY - Y`, `DOWNLOADING NN`, `INSTALLING`, `RESTART - A`, `UPDATE FAILED`) are sized and centred to sit under the boot menu, glow like the DEMO word, and never exceed the menu's width.
+- The updater worker now fits the 64 MiB heap (1 MiB socket buffer instead of 4 MiB), so the check actually starts on every 3DS.
+
 ## What's new in v1.07
 
-- **In-game self-updater (3DS):** the title screen checks archive.org for a newer CIA and can download and install it in place. The menu footer shows `CHECKING`, `UPDATE READY - Y`, `DOWNLOADING NN - B`, `INSTALLING`, `RESTART - A`, and `UPDATE FAILED`; see [Updating in-game (3DS)](#updating-in-game-3ds).
+- **In-game self-updater (3DS):** the title screen checks archive.org for a newer CIA and can download and install it in place. The menu footer shows `CHECKING`, `UPDATE READY - Y`, `DOWNLOADING NN`, `INSTALLING`, `RESTART - A`, and `UPDATE FAILED`; see [Updating in-game (3DS)](#updating-in-game-3ds).
 - The HOME-menu publisher is now **killprocess** (was TSEngine Devs); the anonymous contributor is credited in [Credits](#credits).
 
 ## What's new in v1.03

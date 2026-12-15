@@ -17,11 +17,11 @@
  * (AGENTS.md R1 — FPSCR is per-thread), a 25 ms svcSleepThread poll loop under
  * the lock, and threadJoin+threadFree in shutdown.
  *
- * NOTHING here is verified on hardware: the curl/mbedtls TLS handshake on stock
- * firmware, overwriting the running title in place, and self-relaunch are all
- * owner-gated device checks (AGENTS.md P6). Every failure path degrades to a
- * silent (or at most a one-line, non-blocking) message and the game always
- * boots. See the report for the explicit unverified list.
+ * Verified on T2K hardware (2026-12-14): the curl/mbedtls TLS handshake to
+ * archive.org on stock firmware, the SD download, AM_StartCiaInstallOverwrite
+ * over the running title, and the self-relaunch. Every failure path degrades
+ * to a silent (or at most a one-line, non-blocking) message and the game
+ * always boots.
  */
 
 #ifdef THREEDS_UPDATER
@@ -53,13 +53,13 @@ UpdaterHostInfo g_host = {};
 
 
 /* Worker sizing. The TLS handshake (mbedtls X.509 + record layer) is the stack
- * hog; 128 KiB is a conservative guess that MUST be confirmed on device — a
- * worker stack overflow is silent corruption in the network path. The network
- * context buffer is libctru's documented 1 MiB arena (the socInit example's
- * 0x100000): 4 MiB left the 64 MiB application heap with less than the 128 KiB
- * worker stack, so threadCreate() failed and the updater never came up (seen on
- * device: "updater: threadCreate failed"). One HTTPS connection with 48 KiB
- * SO_RCVBUF/SO_SNDBUF needs far less than 1 MiB. */
+ * hog; 128 KiB is confirmed on device (a full TLS check and download run in
+ * it) — a worker stack overflow is silent corruption in the network path. The
+ * network context buffer is libctru's documented 1 MiB arena (the socInit
+ * example's 0x100000): 4 MiB left the 64 MiB application heap with less than
+ * the 128 KiB worker stack, so threadCreate() failed and the updater never
+ * came up (seen on device: "updater: threadCreate failed"). One HTTPS
+ * connection with 48 KiB SO_RCVBUF/SO_SNDBUF needs far less than 1 MiB. */
 constexpr u32  WORKER_STACK_SIZE = 128 * 1024;
 constexpr u32  SOC_BUFFER_SIZE   = 1 * 1024 * 1024;
 constexpr int  WORKER_POLL_MS    = 25;

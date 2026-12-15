@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
     // leaves the updater inert and its line empty.
     //
     // NOT in the dev harnesses above: a warp / high-score / ending
-    // look-harness is not a menu session, and the updater's ~4.4 MB has no
+    // look-harness is not a menu session, and the updater's ~1.1 MB has no
     // business being resident while one runs.
     if (engine.state == GameState::MENU) ts::updater3ds::initAndCheck();
 
@@ -1112,9 +1112,9 @@ int main(int argc, char** argv) {
             // cannot even be up while a level is running).
             bool updaterRelaunch = false;
             // A check that settled with nothing to offer gives its memory
-            // back NOW: the 4 MiB socket buffer is a level's worth of main
-            // heap on the 64 MiB mode. An OFFERED update stays up until the
-            // player takes it or starts a game.
+            // back NOW: the 1 MiB socket buffer plus the worker stack are a
+            // level's worth of main heap on the 64 MiB mode. An OFFERED update
+            // stays up until the player takes it or starts a game.
             const ts::updater3ds::State updaterState = ts::updater3ds::state();
             if (updaterState == ts::updater3ds::State::UpToDate ||
                 updaterState == ts::updater3ds::State::Failed ||
@@ -1368,11 +1368,12 @@ int main(int argc, char** argv) {
             if (ts::screenFade().fadingOut()) break;   // a transition is in flight
             switch (levelSelect.update(config, li)) {
             case ts::LevelSelect::START: {
-                // THE UPDATER GOES AWAY BEFORE A LEVEL. Its ~4.4 MB of main
-                // heap (the 4 MiB socket buffer) is a level's worth on the
-                // 64 MiB mode, and a level load is exactly when the game
-                // needs that heap back. Releasing here also means an
-                // accepted download can never be cancelled by the load.
+                // THE UPDATER GOES AWAY BEFORE A LEVEL. Its ~1.1 MB of main
+                // heap (the 1 MiB socket buffer plus the 128 KiB worker stack)
+                // is a level's worth on the 64 MiB mode, and a level load is
+                // exactly when the game needs that heap back. Releasing here
+                // also means an accepted download can never be cancelled by
+                // the load.
                 ts::updater3ds::release("a level loads");
                 // PREHEAT the destination set NOW, under black (the fade needs
                 // 300 ms to reach HOLD, and takeCompleted only fires after

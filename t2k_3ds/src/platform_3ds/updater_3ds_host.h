@@ -43,8 +43,8 @@ enum class State : int32_t {
 void initAndCheck();
 
 // Give the updater's memory back to the game (worker joined, soc/AM/curl
-// closed). The updater is a MAIN-MENU feature and holds ~4.4 MB of the main
-// heap while it is up -- the 4 MiB socket buffer and the 128 KiB worker
+// closed). The updater is a MAIN-MENU feature and holds ~1.1 MB of the main
+// heap while it is up -- the 1 MiB socket buffer and the 128 KiB worker
 // stack -- which the 64 MiB mode (the CIA, and every Old 3DS) cannot spare
 // during a level. Called as soon as a check settles with nothing to offer,
 // and unconditionally before any level load. Idempotent; once released it is
@@ -70,16 +70,9 @@ void cancel();
 // (the chainloader starts the build just put in place).
 void relaunchNow();
 
-// Download progress in bytes (total 0 until the size is known).
-void progress(uint64_t* done, uint64_t* total);
-
 // One line for the menu footer: the updater's state in the player's words.
 // Empty when the updater has nothing to say (and on a build without it).
 const char* statusText();
-
-// The failure detail ("" when not failed) and its error code (0 = none).
-const char* errorText();
-int32_t errorCode();
 
 } // namespace updater3ds
 } // namespace ts
