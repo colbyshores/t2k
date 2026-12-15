@@ -15,14 +15,19 @@ The published build is a single Nintendo 3DS CIA, hosted on archive.org.
 | CIA (direct download) | <https://archive.org/download/t2k-3ds/t2k.cia> |
 | Item page | <https://archive.org/details/t2k-3ds> |
 | FBI QR code | <https://archive.org/download/t2k-3ds/t2k_cia_qr.png> |
-| Size | 229,352,384 bytes (218.7 MiB) |
-| SHA-256 | `2e75dac5431d7a4b09e8cec439421da592ab2373f52485b5ab60ed780064beb1` |
+| Size | 230,126,528 bytes (219.5 MiB) |
+| SHA-256 | `5ad3fc6683b4f10ba980cea22d7d03194cf24ea1b18643a33534dedd9f8871e1` |
 
-The size and hash above are for the **currently published build**, tagged [`v1.03`](https://github.com/colbyshores/t2k/releases/tag/v1.03) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA size is unchanged from earlier releases; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
+The size and hash above are for the **currently published build**, tagged [`v1.07`](https://github.com/colbyshores/t2k/releases/tag/v1.07) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA is repackaged for each release; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
 
 **Performance in stereoscopic 3D:** approximately 25–30 fps on Old 3DS and 50–60 fps on New 3DS.
 
 To put the CIA on a console, see [Installing on hardware](#installing-on-hardware). To build it yourself instead, see [Building from scratch](#building-from-scratch) — the prebuilt download above is 3DS only.
+
+## What's new in v1.07
+
+- **In-game self-updater (3DS):** the title screen checks archive.org for a newer CIA and can download and install it in place. The menu footer shows `CHECKING`, `UPDATE READY - Y`, `DOWNLOADING NN - B`, `INSTALLING`, `RESTART - A`, and `UPDATE FAILED`; see [Updating in-game (3DS)](#updating-in-game-3ds).
+- The HOME-menu publisher is now **killprocess** (was TSEngine Devs); the anonymous contributor is credited in [Credits](#credits).
 
 ## What's new in v1.03
 
