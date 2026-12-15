@@ -325,12 +325,12 @@ The 3DS build checks archive.org for a newer CIA while you sit on the title scre
 
 | Line | What it means |
 |---|---|
-| `CHECKING FOR UPDATES...` | the background check is running |
-| `UPDATE AVAILABLE - PRESS Y TO INSTALL` | a newer build is published |
-| `DOWNLOADING NN% - B CANCELS` | the CIA is downloading to the card |
-| `INSTALLING - DO NOT POWER OFF` | the title is being overwritten in place |
-| `UPDATE INSTALLED - PRESS A TO RESTART` | the new build is in place |
-| `UPDATE FAILED - THE GAME PLAYS ON` | the check or the install failed; the game is unaffected |
+| `CHECKING` | the background check is running |
+| `UPDATE READY - Y` | a newer build is published |
+| `DOWNLOADING NN - B` | the CIA is downloading to the card |
+| `INSTALLING` | the title is being overwritten in place |
+| `RESTART - A` | the new build is in place |
+| `UPDATE FAILED` | the check or the install failed; the game is unaffected |
 
 - **Y** takes the offer, **B** cancels a download, **A** restarts into the installed build. These are menu-only — Y is the zapper in a game.
 - No level starts while an update is downloading, installing or waiting for its restart, and the updater gives its memory back before a level loads.

@@ -224,9 +224,13 @@ const char* statusText() {
     if (!g_up) return "";
     switch (updater_status()) {
     case UpdaterStatus::Checking:
-        // Short enough to sit under the boot menu at the menu's own size (the
-        // footer is sized to legibility + symmetry, not to a full sentence).
-        std::snprintf(line, sizeof(line), "CHECKING...");
+        // THE ALIGNMENT LAW: writeAfont centres by CELL width (len - 0.25), so
+        // the ink is only symmetric when the first and last glyph fill the
+        // 0..2 cell. All letters do; '.' (a point at x=1) and '1' (0..1) do
+        // not, and a trailing "..." pulled the line ~3 px left of the menu's
+        // centre axis. Keep every status string starting and ending on a
+        // letter (and avoid '%', which the font has no glyph for).
+        std::snprintf(line, sizeof(line), "CHECKING");
         break;
     case UpdaterStatus::UpdateAvailable:
         std::snprintf(line, sizeof(line), "UPDATE READY - Y");
@@ -246,14 +250,14 @@ const char* statusText() {
                 percent = (int)(100.0f * ((float)got / (float)all));
                 if (percent > 99) percent = 99;
             }
-            std::snprintf(line, sizeof(line), "DOWNLOADING %d%%", percent);
+            std::snprintf(line, sizeof(line), "DOWNLOADING %d - B", percent);
         } else {
-            std::snprintf(line, sizeof(line), "DOWNLOADING...");
+            std::snprintf(line, sizeof(line), "DOWNLOADING");
         }
         break;
     }
     case UpdaterStatus::Installing:
-        std::snprintf(line, sizeof(line), "INSTALLING...");
+        std::snprintf(line, sizeof(line), "INSTALLING");
         break;
     case UpdaterStatus::ReadyToRelaunch:
         std::snprintf(line, sizeof(line), "RESTART - A");
