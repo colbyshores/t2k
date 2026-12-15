@@ -315,9 +315,29 @@ Three ways to get the published CIA onto a console, all using the file and hash 
 2. **FBI → Add URL.** Enter the direct URL by hand: `https://archive.org/download/t2k-3ds/t2k.cia`.
 3. **Download on a PC, copy the CIA across.** Pull `t2k.cia` on a computer, check it against the SHA-256 above, and put the file on the SD card — then open it in FBI and choose install. **This is the fast route:** downloading on a computer and transferring the file over FTP is much faster than pulling 218.7 MiB over the 3DS's own Wi-Fi.
 
-Any other CIA installer works the same way as route 3. Whichever route you took, the HOME-menu entry should read **T2K** / *Psychedelic Tube Shooter* / **TSEngine Devs**.
+Any other CIA installer works the same way as route 3. Whichever route you took, the HOME-menu entry should read **T2K** / *Psychedelic Tube Shooter* / **killprocess**.
 
 Anything you build yourself should go through `./build.sh production`, not a bare `cia`: it refuses a tree with tracked modifications (untracked scratch outside the build-input roots does not block it), always builds from clean, and re-reads the shipped bytes to verify the HOME-menu identity, the 16-bit stereo banner audio and the DSP-RAM exheader mapping — the three traps that build green and fail silently on a console.
+
+## Updating in-game (3DS)
+
+The 3DS build checks archive.org for a newer CIA while you sit on the title screen, and installs it over the running title if you want it to. One line at the bottom of the menu says where it is:
+
+| Line | What it means |
+|---|---|
+| `CHECKING FOR UPDATES...` | the background check is running |
+| `UPDATE AVAILABLE - PRESS Y TO INSTALL` | a newer build is published |
+| `DOWNLOADING NN% - B CANCELS` | the CIA is downloading to the card |
+| `INSTALLING - DO NOT POWER OFF` | the title is being overwritten in place |
+| `UPDATE INSTALLED - PRESS A TO RESTART` | the new build is in place |
+| `UPDATE FAILED - THE GAME PLAYS ON` | the check or the install failed; the game is unaffected |
+
+- **Y** takes the offer, **B** cancels a download, **A** restarts into the installed build. These are menu-only — Y is the zapper in a game.
+- No level starts while an update is downloading, installing or waiting for its restart, and the updater gives its memory back before a level loads.
+- Nothing happens until you accept: the check is silent, and so is a failed check.
+- The update source is `https://archive.org/download/t2k-3ds/t2k.cia` (archive.org item `t2k-3ds`); the GitHub release API is the fallback for when archive.org cannot answer.
+- To turn the check off, set `checked=0` in `sdmc:/3ds/t2k/updater.cfg` on the card. The file is created on first boot and is yours to edit.
+- A build made without the `3ds-curl` and `3ds-mbedtls` devkitPro portlibs has no updater at all — the menu line and the controls are simply absent.
 
 ## Desktop (correctness oracle)
 
@@ -338,6 +358,11 @@ Anything you build yourself should go through `./build.sh production`, not a bar
 ## Contributing
 
 PRs are welcome when they follow the [`AGENTS.md`](AGENTS.md) contract. That file is the enforceable ARM11/VFP math contract (hot-path rules, FPSCR requirements, exemption grammar), and it exists so the code stays oriented around the capabilities of the ARM11 at all times. A change that violates the contract isn't merged, however good it looks on desktop.
+
+## Credits
+
+- **killprocess** — design, code, and the 3DS/desktop ports.
+- **TSEngine Devs** — additional development by a contributor who wishes to remain anonymous. The HOME-menu publisher is `killprocess`; this is where that contributor is credited.
 
 ## License
 

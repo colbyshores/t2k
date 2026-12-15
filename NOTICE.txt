@@ -31,14 +31,18 @@ rights to these assets.
 
 3. VENDORED THIRD-PARTY LIBRARIES (their own licenses)
 ----------------------------------------------------
-Bundled under t2k_core/third_party/ and t2k_pc/third_party/, each under its
-own permissive license, retained with attribution:
+Bundled under t2k_core/third_party/, t2k_pc/third_party/ and
+t2k_3ds/third_party/, each under its own permissive license, retained with
+attribution:
 
   - glm            — MIT / Happy Bunny License
   - nlohmann/json  — MIT
   - volk           — MIT
   - Vulkan headers — Khronos MIT-style license
   - OpenXR headers — Apache License 2.0
+  - 3ds-updater    — MIT (t2k_3ds/third_party/3ds-updater, the Nintendo 3DS
+                     self-update library; its LICENSE and README are kept with
+                     the sources)
 
 These are compatible with the engine's MIT license. Their original license
 texts and copyright notices remain in force and must be preserved in any

@@ -642,6 +642,40 @@ void Menu::render(TsRenderer r, int frame) {
     const float step = (cnt > 8) ? 0.058f : 0.075f;   // tighten when many items
     const float ts = (cnt > 8) ? 0.024f : 0.028f;
     drawRows(r, frame, scr, 0.6666f, rowsY, step, ts, 1.0f);
+    // THE FOOTER: one line at the bottom of the full-screen menu, supplied by
+    // the platform (the 3DS updater's state). Display only -- it never takes an
+    // input, so it cannot be mistaken for a row.
+    if (hooks_.footerText) {
+        const char* line = hooks_.footerText();
+        if (line && line[0]) {
+            // DRAWN AT THE BOOT MENU'S OWN SIZE, centred under it. The status
+            // strings are kept short enough (updater_3ds_host.cpp) that they
+            // fit roughly the menu's width at this size -- a full sentence at
+            // the same width shrank the strokes to about a pixel, which is why
+            // "CHECKING FOR UPDATES..." was unreadable. The 0.70 ceiling only
+            // stops a stray long string from filling the screen. y is the
+            // glyph's bottom edge; 0.09 keeps it in the lower band.
+            const float th = MENU_ROW_TH;              // the menu's own weight
+            const int n = (int)std::strlen(line);
+            const float span = (th + 1.3f) * ((float)n - 0.25f);
+            float sx = 0.028f;                         // the boot menu's own size
+            const float maxSx = 0.70f / span;
+            if (sx > maxSx) sx = maxSx;
+            // GLOW IN AND OUT LIKE THE DEMO WORD. A slow alpha breath at
+            // demo_overlay's ~3.9 s period, INDEPENDENT of the soundtrack/FFT:
+            // the additive text over the tube was reading the beat from behind
+            // it, and this gives the line its own rhythm. The phase is wrapped
+            // into one period before the LUT sees it (fastSin's error grows
+            // with |rad|), exactly as the demo overlay does.
+            constexpr float TWO_PI    = 6.28318531f;
+            constexpr float GLOW_RATE = 0.0016f;       // ~3.9 s period
+            const int tms = eng_ ? eng_->time : frame;
+            const float ph = (float)(tms % (int)(TWO_PI / GLOW_RATE)) * GLOW_RATE;
+            const float pulse = 0.72f + 0.28f * ts::fastSin(ph);
+            writeAfont(line, 0.6666f, 0.09f, sx, sx * 1.25f, 0.0f, th,
+                       0.6f, 0.8f, 1.0f, pulse, true, false, 0, 0, 1.0f);
+        }
+    }
     if (titleScreen) ts_render_title_end(r);
     else             ts_render_ui_end(r);
 }
