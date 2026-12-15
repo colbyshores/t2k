@@ -332,7 +332,7 @@ The 3DS build checks archive.org for a newer CIA while you sit on the title scre
 |---|---|
 | `CHECKING` | the background check is running |
 | `UPDATE READY - Y` | a newer build is published |
-| `DOWNLOADING NN - B` | the CIA is downloading to the card |
+| `DOWNLOADING NN` | the CIA is downloading to the card (B cancels) |
 | `INSTALLING` | the title is being overwritten in place |
 | `RESTART - A` | the new build is in place |
 | `UPDATE FAILED` | the check or the install failed; the game is unaffected |

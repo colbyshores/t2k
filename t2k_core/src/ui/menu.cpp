@@ -648,19 +648,20 @@ void Menu::render(TsRenderer r, int frame) {
     if (hooks_.footerText) {
         const char* line = hooks_.footerText();
         if (line && line[0]) {
-            // DRAWN AT THE BOOT MENU'S OWN SIZE, centred under it. The status
-            // strings are kept short enough (updater_3ds_host.cpp) that they
-            // fit roughly the menu's width at this size -- a full sentence at
-            // the same width shrank the strokes to about a pixel, which is why
-            // "CHECKING FOR UPDATES..." was unreadable. The 0.70 ceiling only
-            // stops a stray long string from filling the screen. y is the
-            // glyph's bottom edge; 0.09 keeps it in the lower band.
+            // DRAWN AT THE BOOT MENU'S OWN SIZE, centred under it, AND NO WIDER
+            // THAN THE MENU: every line is capped to the widest boot row ("High
+            // Scores", 11 glyphs at the 4-item size) measured with afontWidth,
+            // so a long status shrinks to the menu's width instead of sticking
+            // out past it. Short lines keep the menu's glyph size and sit
+            // centred like the rows themselves. y is the glyph's bottom edge;
+            // 0.09 keeps it in the lower band.
             const float th = MENU_ROW_TH;              // the menu's own weight
             const int n = (int)std::strlen(line);
             const float span = (th + 1.3f) * ((float)n - 0.25f);
+            const float menuW = afontWidth(11, 0.028f, MENU_ROW_TH);
             float sx = 0.028f;                         // the boot menu's own size
-            const float maxSx = 0.70f / span;
-            if (sx > maxSx) sx = maxSx;
+            const float fitSx = menuW / span;
+            if (sx > fitSx) sx = fitSx;
             // GLOW IN AND OUT LIKE THE DEMO WORD. A slow alpha breath at
             // demo_overlay's ~3.9 s period, INDEPENDENT of the soundtrack/FFT:
             // the additive text over the tube was reading the beat from behind

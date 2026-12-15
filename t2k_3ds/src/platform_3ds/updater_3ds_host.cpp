@@ -250,7 +250,7 @@ const char* statusText() {
                 percent = (int)(100.0f * ((float)got / (float)all));
                 if (percent > 99) percent = 99;
             }
-            std::snprintf(line, sizeof(line), "DOWNLOADING %d - B", percent);
+            std::snprintf(line, sizeof(line), "DOWNLOADING %d", percent);
         } else {
             std::snprintf(line, sizeof(line), "DOWNLOADING");
         }
