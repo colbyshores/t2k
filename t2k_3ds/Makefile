@@ -43,6 +43,11 @@ TARGET   := t2k
 BUILD    := build
 PORTLIBS := $(DEVKITPRO)/portlibs/3ds
 
+# The self-updater's live gate: BOTH portlibs present, or the updater is
+# compiled out entirely and the game builds and runs exactly as before
+# (pacman -S 3ds-curl 3ds-mbedtls is what turns it on).
+HAVE_UPDATER := $(if $(and $(wildcard $(PORTLIBS)/lib/libcurl.a),$(wildcard $(PORTLIBS)/lib/libmbedtls.a)),1,)
+
 #---------------------------------------------------------------------------------
 # Sources — every .cpp under ../t2k_core/src plus every .cpp under ./src.
 # Nothing desktop-only can be reached from here (it lives in ../t2k_pc), so
@@ -70,10 +75,24 @@ SRC_GLOBS := $(wildcard $(CORESRC)/*.cpp) \
 
 ALL_SRC := $(notdir $(SRC_GLOBS))
 CPPFILES := $(filter-out $(EXCLUDE_SRC),$(ALL_SRC))
+
+# The self-updater (the vendored library, t2k_3ds/third_party/3ds-updater):
+# its cpp is always compiled -- it guards itself out entirely without
+# THREEDS_UPDATER -- and the define (plus the curl/mbedtls link) lands only
+# when the portlibs are installed (pacman -S 3ds-curl 3ds-mbedtls). Without
+# them the game builds and runs with no updater, exactly as before.
+#
+# NB the basename must stay UNIQUE across the whole tree: `notdir` collapses
+# same-named sources into one object, and the host wrapper next to it is
+# updater_3ds_host.cpp for that reason.
+UPDATER_DIR := $(CURDIR)/third_party/3ds-updater
+UPDATER_SRC := $(UPDATER_DIR)/src
+UPDATER_INC := $(UPDATER_DIR)/include
+CPPFILES += updater_3ds.cpp
 OFILES   := $(addprefix $(BUILD)/,$(CPPFILES:.cpp=.o))
 
 # Let make find the sources across the src/ subtree.
-VPATH := $(sort $(dir $(SRC_GLOBS)))
+VPATH := $(sort $(dir $(SRC_GLOBS))) $(UPDATER_SRC)
 
 #---------------------------------------------------------------------------------
 # Flags — ARMv6K (ARM11), hard float, VFP. Peak-performance / no-C++-overhead
@@ -127,6 +146,12 @@ PATHMAP   := -ffile-prefix-map=$(REPO_ROOT)=/build
 #     (ARM / PLATFORM_ARM) stay independent, so this is reserved headroom for
 #     CPU-gated code, not an oversight. Do not "tidy" it away.
 DEFINES := -D__3DS__ -DARM -DPLATFORM_3DS -DPLATFORM_ARM -DRENDERER_C3D
+ifneq ($(HAVE_UPDATER),)
+# The self-updater's live gate: only with BOTH portlibs installed. AFTER the
+# DEFINES := above -- an += placed before it is overwritten (MDK measured that
+# the hard way: a clean build linked no updater at all).
+DEFINES += -DTHREEDS_UPDATER
+endif
 ifeq ($(DEBUG),1)
 # Also consumed by nothing today. Kept because `make DEBUG=1` is the documented
 # way in, and a debug build that defines nothing is cheaper than one that has to
@@ -138,6 +163,7 @@ endif
 COMMONFLAGS := $(ARCH) $(PATHMAP) -O2 -ffunction-sections -fdata-sections -fno-math-errno -fno-strict-aliasing $(DEFINES)
 INCLUDE := -I$(CORESRC) \
 	-I$(SRCDIR) \
+	-I$(UPDATER_INC) \
 	-I$(BUILD) \
 	-I$(CORE)/third_party/glm \
 	-I$(CORE)/third_party \
@@ -150,6 +176,12 @@ CXXFLAGS := $(COMMONFLAGS) $(INCLUDE) -std=gnu++17 -fno-exceptions -fno-rtti \
 LDFLAGS := $(ARCH) -specs=3dsx.specs -Wl,-Map,$(TARGET).map \
 	-L$(DEVKITPRO)/libctru/lib -L$(PORTLIBS)/lib
 LIBS := -lcitro3d -lctru -lm
+ifneq ($(HAVE_UPDATER),)
+# curl before ctru: static resolution is left-to-right, and curl pulls
+# poll/inet_pton/getsockname out of libctru's soc layer. -lz is curl's own
+# dependency and comes last, after the libraries that need it.
+LIBS := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto $(LIBS) -lz
+endif
 
 #---------------------------------------------------------------------------------
 # PICA200 vertex shader (procedural texturing runs on TEV; only vertex work is
@@ -352,6 +384,19 @@ CIA_BANNER    := $(BUILD)/banner.bnr
 CIA_BANNERCGFX:= $(BUILD)/banner.cgfx
 CIA_SMDH      := $(BUILD)/$(TARGET).smdh
 
+# THE RELEASE VERSION -- ONE FILE, TWO CONSUMERS.
+#
+# t2k_3ds/cia/VERSION (major.minor.micro) feeds BOTH the CIA's title version
+# (makerom -ver) and the updater's local version triple (the generated
+# header). They must move together: AM refuses an install whose title version
+# is not newer than the installed one, so a release that forgets to bump
+# VERSION ships an artifact no player can install over the one they have.
+#
+# The packing is makerom's own (Project_CTR/makerom/src/cia.c, SetupVersion):
+# ((major & 0x3F) << 10) | ((minor & 0x3F) << 4) | (micro & 0xF).
+VERSION_HDR   := $(BUILD)/t2k_version.h
+CIA_VERSION   = $(shell python3 $(CURDIR)/tools/cia_version.py --packed $(CIA_DIR)/VERSION)
+
 # THE TITLE'S IDENTITY ON THE HOME MENU IS THREE AUTHORED STRINGS.
 # smdhtool takes a short description, a long description and a publisher, and
 # the HOME menu shows the LONG one under the icon when you hover it.
@@ -367,12 +412,11 @@ CIA_SMDH      := $(BUILD)/$(TARGET).smdh
 # thing the collapse was standing in for until someone did. The publisher is a
 # real name by explicit instruction -- it is no longer a leak, it is a credit.
 #
-# THE PUBLISHER IS "TSEngine Devs", NOT "TSEngine" (user, 2026-09-27; codified
-# in AGENTS.md §9). The engine's internal name is not what ships on the home
-# menu: every new CIA must credit "TSEngine Devs" in the publisher field. The
-# guard reads this value and re-checks the built SMDH against it, so a CIA that
-# says "TSEngine" (or anything else) fails the production build rather than
-# reaching the console.
+# THE PUBLISHER IS "killprocess", NOT "TSEngine" (user, 2026-12-14; AGENTS.md §9).
+# The engine's internal name is not what ships on the home menu: every new CIA
+# must credit "killprocess" in the publisher field. The guard reads this value
+# and re-checks the built SMDH against it, so a CIA that says "TSEngine" (or
+# anything else) fails the production build rather than reaching the console.
 #
 # The guard did not go away, it got sharper: it now checks each field against
 # its OWN expected string rather than against one shared name, so a stale or
@@ -383,7 +427,7 @@ CIA_SMDH      := $(BUILD)/$(TARGET).smdh
 # asked for it is not evidence that it happened.
 APP_TITLE        := T2K
 APP_DESCRIPTION  := Psychedelic Tube Shooter
-APP_AUTHOR       := TSEngine Devs
+APP_AUTHOR       := killprocess
 # UniqueId is the title's identity to the console: change it and an install
 # becomes a SECOND, separate title rather than an update of the first (the old
 # one keeps its save data and stays on the menu). 0xF7A2C is in the homebrew
@@ -450,6 +494,21 @@ $(BUILD)/smdh.stamp: FORCE | $(BUILD)
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
+$(VERSION_HDR): $(CIA_DIR)/VERSION $(CURDIR)/tools/cia_version.py | $(BUILD)
+	@echo "VERS $@"
+	@python3 $(CURDIR)/tools/cia_version.py --header $@ $<
+
+# The updater's host seam reads the version triple out of that header.
+$(BUILD)/updater_3ds_host.o: $(VERSION_HDR)
+
+# The vendored updater is upstream code kept VERBATIM, so it can be
+# re-vendored from its own repository without a merge. Its warnings are
+# upstream's, not ours: the deprecated curl option it uses is still what this
+# portlib ships, and the rest are style noise. Silenced HERE, for that one
+# object, so the tree's own warnings keep their meaning.
+$(BUILD)/updater_3ds.o: CXXFLAGS += -Wno-deprecated-declarations \
+	-Wno-missing-field-initializers -Wno-unused-function -Wno-unused-but-set-variable
+
 $(CIA_SMDH): $(CIA_DIR)/icon.png $(CIA_DIR)/icon_small.png $(BUILD)/smdh.stamp | $(BUILD)
 	@echo "SMDH $@"
 	@smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" \
@@ -484,6 +543,7 @@ $(TARGET).cia: $(TARGET).elf $(CIA_SMDH) $(CIA_ROMFS) $(CIA_DIR)/t2k.rsf \
 	  echo "CIA  $@" && \
 	  $$MAKEROM -f cia -o $@ -elf $(TARGET).elf -rsf $(CIA_DIR)/t2k.rsf \
 	            -icon $(CIA_SMDH) -banner $(CIA_BANNER) -target t -exefslogo \
+	            -ver $(CIA_VERSION) \
 	            -DAPP_TITLE="$(APP_TITLE)" \
 	            -DAPP_PRODUCT_CODE="$(APP_PRODUCT_CODE)" \
 	            -DAPP_UNIQUE_ID=$(APP_UNIQUE_ID) \

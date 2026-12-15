@@ -55,6 +55,7 @@
 #include "ui/attract.h"       // WHEN the demo runs
 #include "game/demo_ai.h"     // HOW it plays
 #include "og_profile.h"        // OG-profile test knob (see save_load.h og_profile)
+#include "updater_3ds_host.h"  // the 3DS self-updater's host seam (menu-only)
 
 using ts::GameEngine;
 using ts::GameState;
@@ -463,6 +464,10 @@ int main(int argc, char** argv) {
         h.setMusicPaused = [](bool p) { ts::modmusic::music_set_paused(p); };
         h.setSfxVolume   = [](float v) { ts::sfx3ds::set_volume(v); };
         h.rebindable     = true;
+        // The updater's one line at the bottom of the menu (DISPLAY ONLY --
+        // its Y-to-accept control is bound on the platform side, in the menu
+        // block below, where it cannot collide with the gameplay zapper).
+        h.footerText     = []() { return ts::updater3ds::statusText(); };
         menu.init(&config, &engine, h);
     }
     menu.openBoot();
@@ -604,6 +609,16 @@ int main(int argc, char** argv) {
         engine.player.score = 123456;   // so the initials handoff has something to place
         engine.state = GameState::ENDING;
     }
+
+    // THE SELF-UPDATER: one background check, brought up here so it is up
+    // while the player sits in the title menu. The game ignores the result
+    // and plays either way -- a refused init (no portlibs, no wifi, no card)
+    // leaves the updater inert and its line empty.
+    //
+    // NOT in the dev harnesses above: a warp / high-score / ending
+    // look-harness is not a menu session, and the updater's ~4.4 MB has no
+    // business being resident while one runs.
+    if (engine.state == GameState::MENU) ts::updater3ds::initAndCheck();
 
     // Forced qualification lives HERE, not in ui/highscores.cpp: raising the
     // score handed to open() keeps the module on the real path, with no
@@ -1008,7 +1023,16 @@ int main(int argc, char** argv) {
         {
             const int adt = (attractLastMs < 0) ? 16 : (wallMs - attractLastMs);
             attractLastMs = wallMs;
+            // THE UPDATER OWNS THE TITLE SCREEN WHILE IT HAS ANYTHING TO SAY
+            // (checking, offering an update, downloading, installing). The
+            // attract demo must not start then: it hides the footer prompt and
+            // RELEASES the updater, which cancels an in-flight download —
+            // exactly what happened on the first hardware test. State::
+            // Unavailable means "the updater is already down" (it releases
+            // itself once a check settles with nothing to offer), so gating on
+            // it lets the demo resume as soon as the screen is idle again.
             if (engine.state == GameState::MENU && menu.onBootScreen()
+                && ts::updater3ds::state() == ts::updater3ds::State::Unavailable
                 && !ts::screenFade().fadingOut()
                 && attract.tickMenu(adt, anyButtonDown(kDown))) {
                 // An ORDINARY game -- the pilot plays it through the same path
@@ -1023,6 +1047,10 @@ int main(int argc, char** argv) {
                 // OG generation never eats the demo's play time.
                 attract.savedLevel = engine.current_level;
                 attract.lastLevel = ts::attract::pickLevel(attract.lastLevel);
+                // The updater is already down here (the gate above guarantees
+                // State::Unavailable), so this demo cannot cancel a check or a
+                // download. The level-select START path still releases it when
+                // a real game is started.
                 engine.current_level = attract.lastLevel;
                 engine.start_bonus   = 0;
                 engine.demo_mode     = true;
@@ -1076,6 +1104,44 @@ int main(int argc, char** argv) {
         // ---- Menu (boot / pause): intercepts input + render while open ----
         if (engine.state == GameState::MENU && !menu.active()) menu.openBoot();
         if (menu.active()) {
+            // ---- THE UPDATER, IN THE MENU AND ONLY IN THE MENU --------------
+            // Y takes an offered update, B cancels a running download, A
+            // restarts into an installed one. These are MENU-ONLY controls:
+            // Y is the gameplay zapper, and the gameplay path never reads
+            // them (the updater is released before any level loads, so it
+            // cannot even be up while a level is running).
+            bool updaterRelaunch = false;
+            // A check that settled with nothing to offer gives its memory
+            // back NOW: the 4 MiB socket buffer is a level's worth of main
+            // heap on the 64 MiB mode. An OFFERED update stays up until the
+            // player takes it or starts a game.
+            const ts::updater3ds::State updaterState = ts::updater3ds::state();
+            if (updaterState == ts::updater3ds::State::UpToDate ||
+                updaterState == ts::updater3ds::State::Failed ||
+                updaterState == ts::updater3ds::State::Cancelled) {
+                ts::updater3ds::release("the check settled");
+            }
+            switch (ts::updater3ds::state()) {
+            case ts::updater3ds::State::UpdateAvailable:
+                // NOT while a control binding is being captured: Y is a
+                // bindable button there, and a press that means "bind Y" must
+                // not also mean "take the update".
+                if (!menu.capturing() && (kDown & KEY_Y)) ts::updater3ds::startInstall();
+                break;
+            case ts::updater3ds::State::Downloading:
+                if (!menu.capturing() && (kDown & KEY_B)) ts::updater3ds::cancel();
+                break;
+            case ts::updater3ds::State::ReadyToRelaunch:
+                // The chainloader is set and the game quits normally below:
+                // the build just installed is what starts.
+                if (!menu.capturing() && (kDown & KEY_A)) {
+                    ts::updater3ds::relaunchNow();
+                    updaterRelaunch = true;
+                }
+                break;
+            default:
+                break;
+            }
             // libctru buttons -> the shared menu's portable Input. Same
             // mapping the 3DS-only menu had: D-pad/C-pad navigate, A selects,
             // B backs out, held state drives the slider auto-repeat.
@@ -1090,6 +1156,14 @@ int main(int argc, char** argv) {
             mi.downHeld  = (kHeld & (KEY_DDOWN  | KEY_CPAD_DOWN))  != 0;
             mi.leftHeld  = (kHeld & (KEY_DLEFT  | KEY_CPAD_LEFT))  != 0;
             mi.rightHeld = (kHeld & (KEY_DRIGHT | KEY_CPAD_RIGHT)) != 0;
+            // THE MENU IS LOCKED WHILE AN UPDATE IS IN FLIGHT. A download or
+            // an install must not be interrupted by a menu choice, and a
+            // relaunch prompt owns A alone -- the press that restarts must
+            // not also pick a menu row.
+            if (ts::updater3ds::busy()) {
+                mi.confirm = false;
+                mi.back    = false;
+            }
             if (menu.capturing()) {                 // rebinding: raw capture
                 // No cancel-on-B here. B is a bindable button, and cancelling
                 // on its leading edge is what made it impossible to bind; the
@@ -1192,6 +1266,10 @@ int main(int argc, char** argv) {
             if (ndspOk) ts::sfx3ds::submit(engine.sfx);
             if (blOnCountdown > 0 && --blOnCountdown == 0)
                 setBottomBacklight(true);
+            // THE RELAUNCH: the chainloader points at this title and the
+            // installed build is what starts. Quit NORMALLY (through the
+            // ordinary teardown below) -- not a forced exit.
+            if (updaterRelaunch) goto quit;
             ++frameCount;
             continue;
         }
@@ -1290,6 +1368,12 @@ int main(int argc, char** argv) {
             if (ts::screenFade().fadingOut()) break;   // a transition is in flight
             switch (levelSelect.update(config, li)) {
             case ts::LevelSelect::START: {
+                // THE UPDATER GOES AWAY BEFORE A LEVEL. Its ~4.4 MB of main
+                // heap (the 4 MiB socket buffer) is a level's worth on the
+                // 64 MiB mode, and a level load is exactly when the game
+                // needs that heap back. Releasing here also means an
+                // accepted download can never be cancelled by the load.
+                ts::updater3ds::release("a level loads");
                 // PREHEAT the destination set NOW, under black (the fade needs
                 // 300 ms to reach HOLD, and takeCompleted only fires after
                 // that): generation overlaps the fade instead of starting at
@@ -1613,6 +1697,7 @@ int main(int argc, char** argv) {
 
 quit:
     saveConfig(config, CONFIG_DIR_3DS);
+    ts::updater3ds::shutdownNow();   // join the updater's worker before the services it used go away
     ts::audiofx::analysis_shutdown();   // join before the producer goes away
     if (ndspOk) ts::sfx3ds::shutdown();
     ts::modmusic::music_exit();

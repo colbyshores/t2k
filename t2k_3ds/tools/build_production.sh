@@ -106,6 +106,11 @@ BUILD_ROOTS=(
     "t2k_core/src/"
     "t2k_3ds/src/"
     "t2k_3ds/cia/"
+    # The vendored self-updater (t2k_3ds/third_party/3ds-updater): its cpp is
+    # COMPILED into t2k.elf (the Makefile adds it to CPPFILES) and its headers
+    # are an include root, so an untracked file dropped in there ships inside a
+    # hashed CIA exactly as an untracked .cpp under src/ would.
+    "t2k_3ds/third_party/"
     # t2k_core/third_party/ is a COMPILED include root, not a vendored dumping
     # ground: the Makefile passes -I$(CORE)/third_party and
     # -I$(CORE)/third_party/glm (t2k_3ds/Makefile:142-143), so an untracked
@@ -353,6 +358,18 @@ SMDH_CHECK="$(python3 "$ROOT/t2k_3ds/tools/check_cia_smdh.py" "$CIA" \
     || fail "SMDH verification failed:
 $SMDH_CHECK"
 log "$SMDH_CHECK"
+
+# THE TITLE VERSION. AM refuses an install whose title version is not newer
+# than the installed one, so a CIA that carries the SAME version as the one
+# already on a console is an artifact nobody can update to. The version comes
+# from t2k_3ds/cia/VERSION, which is also what the updater's local version
+# triple is built from -- one file, two consumers -- and this re-reads it out
+# of the BUILT artifact rather than trusting the build.
+VERSION_CHECK="$(python3 "$ROOT/t2k_3ds/tools/cia_version.py" --check "$CIA" \
+                      "$ROOT/t2k_3ds/cia/VERSION" 2>&1)" \
+    || fail "title version verification failed:
+$VERSION_CHECK"
+log "$VERSION_CHECK"
 
 # The banner is a MODEL, and a broken one is invisible until the title is
 # already installed on somebody's console -- there is no way to look at a HOME

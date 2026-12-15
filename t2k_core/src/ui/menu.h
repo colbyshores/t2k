@@ -91,6 +91,16 @@ public:
         void        (*setMusicPaused)(bool)    = nullptr;
         void        (*setSfxVolume)(float)     = nullptr;  // 0..1
         bool          rebindable               = false;    // Controls screen
+        // ONE LINE AT THE BOTTOM of the full-screen menu, for a platform
+        // feature that has something to say (the 3DS updater's state: checking,
+        // an offer, a download, an install). Null -> nothing is drawn. It is
+        // DISPLAY ONLY -- the row-less line never takes an input, because the
+        // updater's controls (Y to accept) are bound on the platform side and
+        // only where they cannot collide with gameplay.
+        // Drawn in the FULL-SCREEN path only: the pause overlay is a frost box
+        // over a frozen world, and the updater is released before any level
+        // loads, so there is never an updater line to show there anyway.
+        const char* (*footerText)()           = nullptr;
     };
 
     // Edge-triggered input for this frame, plus the held state the row

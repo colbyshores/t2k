@@ -141,6 +141,11 @@ AccessControlInfo:
   ServiceAccessControl:
     - APT:U
     - ac:u
+    # AM: the self-updater installs the downloaded CIA over the running
+    # title (amInit, AM_StartCiaInstall, AM_FinishCiaInstall) and asks AM
+    # which media holds it. Without am:net every one of those calls fails
+    # with an invalid handle and the update can never commit.
+    - am:net
     - cfg:u
     - csnd:SND
     - dsp::DSP

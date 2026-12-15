@@ -177,6 +177,7 @@ read-back on main):
 | music worker | `vfp_thread_fz_dn()` in `t2k_3ds/src/audio/music_3ds.cpp` | first line of `musicThread` |
 | SFX worker | `vfp_thread_fz_dn()` in `t2k_3ds/src/audio/sfx_3ds.cpp` | SFX thread entry |
 | renderer worker | `vfp_thread_fz_dn()` in `t2k_3ds/src/rendering/renderer_c3d.cpp` | renderer thread entry |
+| updater worker | `vfp_thread_fz_dn()` in `t2k_3ds/src/platform_3ds/updater_3ds_host.cpp` | the self-updater's worker entry hook (`updater_host_thread_init`) |
 | shared audio workers | `vfp_thread_fz_dn()` in `t2k_core/src/audio/audio_thread.h` | 3DS branch only |
 
 Every helper and call site MUST keep a rationale comment: decay can reach
@@ -509,7 +510,7 @@ Exclude: `t2k_pc/**`, `t2k_core/third_party/**`, `t2k_core/tools/**`,
 
 ## 9. CIA home-menu identity (build-blocking)
 
-Every new CIA build MUST ship the home-menu publisher **`TSEngine Devs`**, never
+Every new CIA build MUST ship the home-menu publisher **`killprocess`**, never
 `TSEngine`. `TSEngine` is the engine's internal/source name (README, LICENSE,
 NOTICE); it is not what the console shows. The three SMDH strings are authored
 in the `t2k_3ds/Makefile` identity block:
@@ -518,16 +519,17 @@ in the `t2k_3ds/Makefile` identity block:
 |---|---|---|
 | short | `APP_TITLE` | `T2K` |
 | long (shown on hover) | `APP_DESCRIPTION` | `Psychedelic Tube Shooter` |
-| publisher | `APP_AUTHOR` | `TSEngine Devs` |
+| publisher | `APP_AUTHOR` | `killprocess` |
 
 This is enforced, not assumed. `tools/build_production.sh` reads each field from
 the Makefile and `tools/check_cia_smdh.py` re-reads the SMDH out of the BUILT
 `.cia` and fails if any populated language slot disagrees. So a CIA whose
 publisher says `TSEngine` (or anything other than the table above) cannot pass a
 production build. Do not change `APP_AUTHOR` back to `TSEngine`, and do not
-"align" the publisher to the engine name — the rename to `TSEngine Devs` is the
-decision (user, 2026-09-27). Changing `APP_UNIQUE_ID` is a separate, larger
-decision (it forks the install into a second title) and is out of scope here.
+"align" the publisher to the engine name — the rename to `killprocess` is the
+decision (user, 2026-12-14, replacing the earlier `TSEngine Devs` from
+2026-09-27). Changing `APP_UNIQUE_ID` is a separate, larger decision (it forks
+the install into a second title) and is out of scope here.
 
 ---
 
@@ -744,6 +746,24 @@ Record hardware, scene/workload, clock/cache settings, build revision, and
 stereoscopic mode. Separate actual original-3DS testing from New 3DS OG-profile
 testing. If actual original hardware is unavailable, state that gap; do not
 claim it passed. A documentation-only revision is not a new performance pass.
+
+### P7 — Console artifact delivery (ftpd-pro)
+
+- The console's ftpd-pro (anonymous FTP, port 5000) is the delivery path for
+  test artifacts. Push with
+  `curl --ftp-create-dirs -T <file> ftp://<console-ip>:5000/cias/<name>.cia`.
+  The console's address drifts with DHCP; find it by scanning port 5000
+  (`nmap -n -p 5000 --open 192.168.4.0/24`) rather than assuming a cached IP.
+- **A pushed artifact is NOT re-downloaded to validate it.** A completed
+  transfer (curl exit 0, FTP 226) plus the byte size the server reports in its
+  directory listing is the verification. This overrides the generic
+  "always re-download and hash-compare" advice in the vault's 3DS push
+  runbooks: a 230 MB round trip over the console's Wi-Fi costs several
+  minutes and adds nothing the transfer status and listing size did not.
+- Hash the artifact LOCALLY before pushing (cheap, and it ties a console
+  install back to a specific build) and record the pushed path, byte size and
+  local SHA-256 in the session notes. Do not spend a round trip to confirm
+  them remotely.
 
 ---
 
