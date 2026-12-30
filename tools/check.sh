@@ -329,8 +329,11 @@ gate "pyflakes (tools -- undefined names are the 2.1 defect class)"
 # silently unlinted. tools/check_album_provenance.py is listed by name for
 # that reason (the glob is deliberately not widened, so that a future
 # top-level script cannot make this gate red for someone else).
+# soundtracks/level_norm.py is named for the same reason: it is imported by
+# three build-pipeline scripts, so an undefined name there is a broken pool
+# build, and the rest of soundtracks/ stays unlisted by choice.
 python3 -m pyflakes t2k_core/tools/*.py tools/runner/*.py t2k_3ds/tools/*.py \
-                tools/check_album_provenance.py > "$tmp/pyflakes.log" 2>&1
+                tools/check_album_provenance.py soundtracks/level_norm.py > "$tmp/pyflakes.log" 2>&1
 rc=$?
 if [ $rc -ne 0 ]; then
     cat "$tmp/pyflakes.log"

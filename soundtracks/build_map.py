@@ -10,11 +10,15 @@ is reproducible from a clone without the pool ever being committed.
 Method (no guessing):
 
     for each shipped dsp:  sha256 + sample count  (from the file itself)
-    for each source flac:  ffmpeg -> 32k mono PCM16 -> dspadpcm -> sha256
+    for each source flac:  ffmpeg -> normalized 32k mono PCM16 -> dspadpcm -> sha256
     match on sha256.
 
 A duration prefilter skips sources that cannot match, so the full sweep over the
 ~200 source tracks takes minutes rather than hours.
+
+The encode goes through `level_norm` (three-stage EBU R128 loudness normalization, issue
+#3), the same recipe `build.py` uses, so a sweep and a pool rebuild agree
+byte-for-byte.
 
 MOD tracks are copied verbatim into the deployable pool by convert_dsp.py, so
 they are mapped by their own sha256 with no encode step.
@@ -23,6 +27,17 @@ Run it after re-cutting the pool; `build.py` reads the map it produces.
 
     python3 build_map.py            # sweep + write track_map.json
     python3 build_map.py --verify   # re-check the existing map, no rewrite
+    python3 build_map.py --re-pin   # re-encode the EXISTING mapped sources with
+                                    # the current recipe and re-pin the .dsp
+                                    # hashes (asserts every source pin first)
+
+`--re-pin` is how the map moves to a new encode recipe without the byte-exact
+sweep: the sweep matches against the OLD pool, which by definition cannot
+reproduce a NEW recipe. It re-encodes only what the map already maps, refuses
+to proceed if any source is missing or no longer matches its `source.sha256`
+pin (provenance is never re-derived as a side effect), and rewrites only the
+.dsp-side fields (sha256/bytes/samples/duration). Albums, bonus rounds, mods
+and every source pin are carried through untouched.
 
 Deps: ffmpeg on PATH, tools/bin/dspadpcm (tools/build_dspadpcm.sh).
 """
@@ -30,11 +45,17 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import level_norm  # noqa: E402  (shared normalization recipe, same directory)
+
 ROOT = os.path.dirname(HERE)
 DSP_DIR = os.path.join(HERE, "dsp")
 MAP_PATH = os.path.join(HERE, "track_map.json")
@@ -54,6 +75,17 @@ SOURCE_SLUGS = {
     "TxK": "txk-ps-vita-gamerip-2014",
     "Space_Giraffe": "space-giraffe-windows-gamerip-2009",
 }
+
+# Written into the map by BOTH paths that produce it (the sweep and --re-pin),
+# so the map documents its own recipe no matter which one wrote it last. The
+# numbers come from level_norm so this string cannot drift from the code.
+MAP_COMMENT = ("PINNED SOUNDTRACK MAP. build.py rebuilds + verifies dsp/ from this. "
+               "Derived by byte-exact encode match against the shipped pool; do not "
+               "hand-edit — regenerate with soundtracks/build_map.py. Every .dsp is "
+               "loudness-normalized by soundtracks/level_norm.py (three-stage EBU R128 "
+               f"loudnorm chain to {level_norm.TARGET_LUFS} LUFS integrated, "
+               f"{level_norm.TRUE_PEAK_CEILING_DB} dBTP true-peak ceiling, issue #3); "
+               "MODs stream natively and are not normalized.")
 
 
 def sha256(path):
@@ -81,14 +113,18 @@ def probe_duration(path):
 
 
 def encode(flac_path, out_dsp, tmpdir):
-    """FLAC -> 32 kHz mono PCM16 WAV -> DSP-ADPCM, exactly as convert_dsp does."""
-    wav = os.path.join(tmpdir, os.path.splitext(os.path.basename(flac_path))[0] + ".wav")
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", flac_path,
-                    "-ac", "1", "-ar", str(RATE), wav], check=True)
+    """FLAC -> loudness-normalized 32 kHz mono PCM16 WAV -> DSP-ADPCM.
+
+    Same recipe as build.py's encode_track (both call level_norm), which is
+    what makes a sweep match and a rebuild byte-identical. Returns the level
+    info for logging.
+    """
+    wav = out_dsp + ".norm.wav"
+    info = level_norm.normalized_wav(flac_path, wav)
     subprocess.run([ENCODER, wav, out_dsp], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.remove(wav)
-    return out_dsp
+    return info
 
 
 def collect_sources():
@@ -197,9 +233,7 @@ def build():
         })
 
     out = {
-        "_comment": "PINNED SOUNDTRACK MAP. build.py rebuilds + verifies dsp/ from this. "
-                    "Derived by byte-exact encode match against the shipped pool; do not "
-                    "hand-edit — regenerate with soundtracks/build_map.py.",
+        "_comment": MAP_COMMENT,
         "sample_rate": RATE,
         "encoder": "tools/vendor/gc-dspadpcm-encode",
         "tracks": tracks,
@@ -217,6 +251,89 @@ def build():
         for n in sorted(unmatched):
             print(f"  {n}  album={dsp_to_album.get(n)}  dur={shipped[n]['duration']:.2f}s")
         return 1
+    return 0
+
+
+def recut():
+    """Re-encode every mapped source with the current recipe and re-pin the map.
+
+    The sweep in build() matches against the OLD pool, so it can never
+    reproduce a NEW encode recipe; --re-pin is the supported way to move the
+    map to one (e.g. the issue #3 loudness normalization) without re-deriving
+    provenance. Contract:
+
+      * every source must exist and still match its `source.sha256` pin. A
+        missing or mismatched source aborts BEFORE anything is written —
+        provenance is asserted, never silently re-derived.
+      * only the .dsp-side fields (sha256, bytes, samples, duration) change.
+        albums, bonus_rounds, mods and every source.path/source.sha256 pin are
+        carried through byte-identical.
+      * each .dsp is written to a temp file inside dsp/ and moved into place,
+        so a mid-run failure cannot leave a half-written pool file behind.
+    """
+    if not os.path.exists(ENCODER):
+        sys.exit(f"missing encoder {ENCODER} — run tools/build_dspadpcm.sh first")
+    if not os.path.exists(MAP_PATH):
+        sys.exit(f"missing {MAP_PATH}")
+    with open(MAP_PATH) as f:
+        m = json.load(f)
+
+    problems = []
+    for t in m["tracks"]:
+        src = os.path.join(HERE, t["source"]["path"])
+        if not os.path.exists(src):
+            problems.append(f"{t['dsp']}: source missing: {t['source']['path']}")
+        elif sha256(src) != t["source"]["sha256"]:
+            problems.append(f"{t['dsp']}: source no longer matches its pin: "
+                            f"{t['source']['path']}")
+    if problems:
+        print("re-pin ABORTED -- every source pin must hold before the pool is "
+              "re-cut. Restore the sources (verify_sources.py) or re-run the "
+              "full sweep. Nothing was written.", file=sys.stderr)
+        for p in problems:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+
+    os.makedirs(DSP_DIR, exist_ok=True)
+    tmpdir = tempfile.mkdtemp(prefix=".recut-", dir=DSP_DIR)
+    changed = 0
+    workers = min(8, os.cpu_count() or 4)
+    print(f"re-encoding {len(m['tracks'])} mapped .dsp with {workers} worker(s)...")
+    try:
+        def _one(t):
+            src = os.path.join(HERE, t["source"]["path"])
+            probe = os.path.join(tmpdir, t["dsp"])
+            return t["dsp"], encode(src, probe, tmpdir)
+
+        results = {}
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for dsp, info in ex.map(_one, m["tracks"]):
+                results[dsp] = info
+        # Every encode succeeded in the temp dir: move into the pool and re-pin.
+        for t in m["tracks"]:
+            probe = os.path.join(tmpdir, t["dsp"])
+            out = os.path.join(DSP_DIR, t["dsp"])
+            os.replace(probe, out)
+            samples, dur = dsp_info(out)
+            before = t["sha256"]
+            t["sha256"] = sha256(out)
+            t["bytes"] = os.path.getsize(out)
+            t["samples"] = samples
+            t["duration"] = round(dur, 3)
+            if t["sha256"] != before:
+                changed += 1
+            info = results[t["dsp"]]
+            print(f"  {t['dsp']}  <-  {t['source']['path']}")
+            print(f"      {level_norm.describe(info)}")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    m["_comment"] = MAP_COMMENT
+    with open(MAP_PATH, "w") as f:
+        json.dump(m, f, indent=2)
+    print(f"\nre-pinned {len(m['tracks'])} .dsp ({changed} hash(es) changed) "
+          f"-> {MAP_PATH}")
+    print("source pins unchanged; mods, albums and bonus_rounds carried through.")
     return 0
 
 
@@ -246,7 +363,15 @@ def verify():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--verify", action="store_true", help="check the existing map only")
+    ap.add_argument("--re-pin", action="store_true",
+                    help="re-encode the existing mapped sources with the current "
+                         "recipe and re-pin the .dsp hashes; asserts every source "
+                         "pin first and rewrites nothing else")
     args = ap.parse_args()
+    if args.verify and args.re_pin:
+        sys.exit("--verify and --re-pin are separate operations; pick one.")
+    if args.re_pin:
+        sys.exit(recut())
     sys.exit(verify() if args.verify else build())
 
 

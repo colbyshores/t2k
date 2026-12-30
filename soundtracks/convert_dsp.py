@@ -3,7 +3,10 @@
 
 Stage 3. Reads unique.json (from dedupe.py) and, for each canonical track,
 
-    FLAC --ffmpeg--> 32 kHz mono s16 PCM --encode--> dsp/<name>.dsp
+    FLAC --ffmpeg + level_norm--> 32 kHz mono s16 PCM --encode--> dsp/<name>.dsp
+
+(the level_norm step is the issue #3 three-stage EBU R128 loudness normalization, shared
+with build.py/build_map.py so no path can emit an unnormalized .dsp)
 
 then writes:
     dsp/manifest.json   pool: name -> {title, album, source, samples, dsp}
@@ -33,6 +36,10 @@ import subprocess
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import level_norm  # noqa: E402  (shared normalization recipe, same directory)
+
 DSP_DIR = os.path.join(HERE, "dsp")
 MOD_DIR = os.path.join(HERE, "mod")
 # The shipped album map + bonus-round reservation. This stage reads it to refuse
@@ -42,8 +49,9 @@ MANIFEST_PATH = os.path.join(os.path.dirname(HERE),
 RATE = 32000
 
 # ------------------------------------------------------------------ decode ---
-def decode_flac(path):
-    """FLAC -> mono 32 kHz int16 numpy array (via ffmpeg, -nostdin critical)."""
+def decode_audio(path):
+    """Any ffmpeg-decodable audio -> mono 32 kHz int16 numpy array (via ffmpeg,
+    -nostdin critical). Used on the normalized WAV, but FLAC works too."""
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", path,
            "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
     raw = subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout
@@ -162,21 +170,25 @@ def _find_external():
     return None, None
 
 def encode_to_dsp(flac_path, dsp_path, external):
-    if external[0]:
-        exe, mk = external
-        if exe == "VGAudioCli":
-            src = flac_path                       # VGAudio reads FLAC directly
+    """FLAC -> loudness-normalized 32 kHz mono PCM16 WAV -> DSP-ADPCM.
+
+    The WAV is produced by level_norm (issue #3) — the same recipe build.py and
+    build_map.py use — so this legacy path cannot silently emit unnormalized
+    DSPs and undo what the pinned map holds. Every encoder branch consumes the
+    same normalized WAV (VGAudioCli reads WAV as happily as FLAC).
+    """
+    wav = dsp_path + ".norm.wav"
+    try:
+        level_norm.normalized_wav(flac_path, wav)
+        if external[0]:
+            subprocess.run(external[1](wav, dsp_path), check=True)
         else:
-            src = dsp_path + ".wav"
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", flac_path,
-                            "-ac", "1", "-ar", str(RATE), src], check=True)
-        subprocess.run(mk(src, dsp_path), check=True)
-        if src.endswith(".wav") and os.path.exists(src):
-            os.remove(src)
-    else:
-        data = encode_dsp_python(decode_flac(flac_path))
-        with open(dsp_path, "wb") as f:
-            f.write(data)
+            data = encode_dsp_python(decode_audio(wav))
+            with open(dsp_path, "wb") as f:
+                f.write(data)
+    finally:
+        if os.path.exists(wav):
+            os.remove(wav)
 
 # ------------------------------------------------------------------- main ----
 def safe_name(title):
