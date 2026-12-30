@@ -29,6 +29,18 @@ void applyConfigToEngine(const GameConfig& config, GameEngine& engine) {
                            ? config.pickup_detail : PICKUP_DETAIL_AUTO;
     engine.perf_log        = config.perf_log;
     engine.seg_expand      = config.seg_expand;
+    // Stereo 3D style + depth (save_load.h). Clamped here as well as on load so
+    // a hand-edited config cannot push the renderer an out-of-range style; the
+    // renderer treats Classic-at-depth-100 as exactly the shipped look.
+    engine.stereo_style    = (config.stereo_style >= 0 && config.stereo_style < STEREO_STYLE_COUNT)
+                           ? config.stereo_style : STEREO_STYLE_DEEP;
+    engine.stereo_depth    = config.stereo_depth < 0 ? 0
+                           : (config.stereo_depth > STEREO_DEPTH_MAX ? STEREO_DEPTH_MAX
+                                                                     : config.stereo_depth);
+    // 800px wide top-screen mode (save_load.h). Nothing to clamp -- a bool -- and
+    // the 3DS front end re-gates it on the console model every frame, so this
+    // copy is the boot/menu one and main_3ds.cpp owns the live one.
+    engine.wide_800        = config.wide_800;
     engine.diag_log        = config.diag_log;
     engine.gameover_test   = config.gameover_test;
     engine.burst_test      = config.burst_test;

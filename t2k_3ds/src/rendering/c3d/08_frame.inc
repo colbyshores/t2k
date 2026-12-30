@@ -376,8 +376,16 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     // parallax) so sprites/fog/smoke/bloom/HUD sit on the screen plane. Slider-
     // gated: mono (left only) when the 3D slider is down. Pure CPU (a hardware
     // slider read + matrix math) — safe in the build region.
-    float slider = osGet3DSliderState();
+    float slider = sliderState();
     bool stereo = (r->targetR != nullptr) && (slider > 0.001f);
+    // Latch this frame's style/depth scales from the shared helper. Classic at
+    // depth 100 -> {1,1,1} = the shipped look exactly; Deep -> {0.64, 1.28, 2.0}.
+    // These are also read back by the no-engine UI seam (ts_render_ui_begin/end)
+    // and the pause/gameover shears below, so ONE computation drives every layer.
+    const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+    r->stereoShearIodK = st.shearIodK;
+    r->stereoPerspIodK = st.perspIodK;
+    r->stereoFocusK    = st.focusK;
     C3D_Mtx gridMvpL = mvp, gridMvpR = mvp;
     // The starfield's own pair: the SAME projections over the spiral-free view, so
     // the stars keep their place while the web recedes. These are byte-identical to
@@ -391,12 +399,12 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     starMvpR = starMvpL;
     if (stereo) {
         C3D_Mtx pL, pR;
-        const float iod = slider * STEREO_MAX_IOD;
+        const float iod = slider * STEREO_MAX_IOD * st.perspIodK;
         const float fovDegS = engine.fov_deg > 1.0f ? engine.fov_deg : GRID_FOV_DEG;
         Mtx_PerspStereoTilt(&pL, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
-                            1.0f, 50.0f, -iod, STEREO_SCREEN, false);
+                            1.0f, 50.0f, -iod, STEREO_SCREEN * st.focusK, false);
         Mtx_PerspStereoTilt(&pR, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
-                            1.0f, 50.0f,  iod, STEREO_SCREEN, false);
+                            1.0f, 50.0f,  iod, STEREO_SCREEN * st.focusK, false);
         Mtx_Multiply(&gridMvpL, &pL, &view);
         Mtx_Multiply(&gridMvpR, &pR, &view);
         Mtx_Multiply(&starMvpL, &pL, &starView);
@@ -1140,8 +1148,11 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
         // screen plane): text is for reading, the melt is for looking at.
         C3D_Mtx orthoUi;
         Mtx_OrthoTilt(&orthoUi, 0.0f, ts::railgeom::UI_W, 0.0f, 1.0f, -1.0f, 1.0f, true);
-        const float shM = stereo ? warpShear(ts::MELT_ZEYE, slider * WARP_IOD_UI) : 0.0f;
-        const float shB = stereo ? warpShear(ts::BOX_ZEYE,  slider * WARP_IOD_UI) : 0.0f;
+        // Scale the shear MAGNITUDE by the frame's iodK (style/depth); the focus
+        // planes MELT_ZEYE / BOX_ZEYE stay put so the frost box and its text keep
+        // their anchor behind the glass (comfort law -- see 01_constants.inc).
+        const float shM = stereo ? warpShear(ts::MELT_ZEYE, slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
+        const float shB = stereo ? warpShear(ts::BOX_ZEYE,  slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
         pauseBuildVerts(r, p, c3dToGlm(orthoUi), pauseT * ts::PAUSE_MELT_COMPOSITE,
                         shM, shB, pauseT, r->pauseChamberOn, stereo ? 2 : 1,
                         ts::pauseBoxHW(engine.pause_box_hw),
@@ -2027,8 +2038,10 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     // web readable, and here the loop IS the background -- the opposite intent.
     {
         const int   goEye = (tgt == r->targetR) ? 1 : 0;
-        const float goK   = stereo ? (goEye ? slider * WARP_IOD_UI
-                                            : -slider * WARP_IOD_UI) : 0.0f;
+        // Shear magnitude scaled by iodK; GO_MELT_ZEYE / GO_TEXT_ZEYE stay put
+        // (comfort law -- the wordmark keeps its anchor behind the glass).
+        const float goMag = slider * WARP_IOD_UI * r->stereoShearIodK;
+        const float goK   = stereo ? (goEye ? goMag : -goMag) : 0.0f;
         const float shMelt = stereo ? warpShear(ts::GO_MELT_ZEYE, goK) : 0.0f;
         const float shText = stereo ? warpShear(ts::GO_TEXT_ZEYE, goK) : 0.0f;
         // PLUME then WORDMARK. The melt is the background -- the title
@@ -2059,8 +2072,11 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     // popup is now drawn INSIDE it (see below).
     float txSx = 0.0f, txSy = 0.0f;
     if (stereo) {
-        glm::vec4 e = c3dToGlm(gridMvp) * glm::vec4(0.0f, 0.0f, -STEREO_SCREEN, 1.0f);
-        glm::vec4 c = c3dToGlm(mvp)     * glm::vec4(0.0f, 0.0f, -STEREO_SCREEN, 1.0f);
+        // Project the CURRENT convergence plane (STEREO_SCREEN scaled by the
+        // frame's focusK), so this stays consistent with the world grid's actual
+        // zero-parallax distance if STEREO_TEXT_FACTOR is ever raised off 0.
+        glm::vec4 e = c3dToGlm(gridMvp) * glm::vec4(0.0f, 0.0f, -STEREO_SCREEN * r->stereoFocusK, 1.0f);
+        glm::vec4 c = c3dToGlm(mvp)     * glm::vec4(0.0f, 0.0f, -STEREO_SCREEN * r->stereoFocusK, 1.0f);
         if (e.w > 1e-4f && c.w > 1e-4f) {
             txSx = (e.x / e.w - c.x / c.w) * STEREO_TEXT_FACTOR;
             txSy = (e.y / e.w - c.y / c.w) * STEREO_TEXT_FACTOR;

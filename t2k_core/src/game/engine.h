@@ -21,6 +21,17 @@ enum class GameState {
     WARP,
 };
 
+// ---- Stereo 3D style + depth (3DS) ----------------------------------------
+// The two selectable 3D looks (GameConfig::stereo_style) and the strength dial
+// range (GameConfig::stereo_depth). Deep pushes the zero-parallax plane x2
+// behind the glass and pulls parallax to x0.64 (n2o view.c DEEP_GLASS /
+// DEEP_PARALLAX); Classic is the shipped look. The renderer turns these into
+// convergence/IOD scales in c3d/01_constants.inc (stereoTerms).
+constexpr int STEREO_STYLE_DEEP    = 0;
+constexpr int STEREO_STYLE_CLASSIC = 1;
+constexpr int STEREO_STYLE_COUNT   = 2;
+constexpr int STEREO_DEPTH_MAX     = 100;   // stereo_depth is 0..STEREO_DEPTH_MAX
+
 struct GameEngine {
     // Core State
     GameState state = GameState::MENU;
@@ -523,6 +534,21 @@ struct GameEngine {
     // Which processor expands line segments (GameConfig::seg_expand;
     // constants.h SEG_EXPAND_*).
     int   seg_expand      = 0;   // SEG_EXPAND_AUTO
+    // Stereo 3D style + depth (GameConfig::stereo_style / stereo_depth, via
+    // config_apply). RENDER-ONLY: the C3D renderer reads these to derive its
+    // convergence/IOD scales (c3d/01_constants.inc stereoTerms). Defaults match
+    // the config header -- Deep at full depth -- so an engine built without a
+    // config still gets the shipped out-of-box look.
+    int   stereo_style    = STEREO_STYLE_DEEP;
+    int   stereo_depth    = STEREO_DEPTH_MAX;
+    // 800px wide top-screen mode (GameConfig::wide_800). RENDER-ONLY: the C3D
+    // renderer asks for it once per frame and combines it with the RAW hardware
+    // 3D slider -- the wide panel is taken only while the slider is down, and
+    // raising it gives stereo back (c3d/04_setup.inc, displayModeUpdate). It
+    // changes the DISPLAY MODE, never the stereo look above. The 3DS front end
+    // gates it on the console model before it gets here, so a hand-edited config
+    // cannot ask for wide on a console that cannot show it.
+    bool  wide_800        = false;
     // Diagnostic logging (phase heartbeat + seg boundary recorder). Separate
     // from perf_log on purpose -- see GameConfig::diag_log.
     bool  diag_log        = false;

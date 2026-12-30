@@ -150,9 +150,16 @@ void ts_render_title_begin(TsRenderer rr, ts::GameEngine& engine) {
     strokes.n = 0;
     ts::logogeom::logoBuild(tris, strokes, fx);
 
-    const float slider = osGet3DSliderState();
+    const float slider = sliderState();
     const bool  stereo = (r->targetR != nullptr) && (slider > 0.001f);
     r->titleStereo = stereo;
+    // Latch the frame's style/depth scales (the title logo shears below, and the
+    // menu text batched after this call, read them). Classic-at-depth-100 = {1,1,1}.
+    {
+        const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+        r->stereoShearIodK = st.shearIodK; r->stereoPerspIodK = st.perspIodK;
+        r->stereoFocusK    = st.focusK;
+    }
     const int nEyes = stereo ? 2 : 1;
 
     // The ONE projection: the shared UI box through the same Mtx_OrthoTilt the
@@ -167,8 +174,8 @@ void ts_render_title_begin(TsRenderer rr, ts::GameEngine& engine) {
     r->titleInjEnd[0]  = r->titleInjEnd[1]  = 0;
     /* @vfp-exempt R3 — ts_render_title_begin per-eye logo projection culls/floors (title discard set). measured n/a. Verified 2026-09-06. */
     for (int eye = 0; eye < nEyes; ++eye) {
-        const float K = stereo ? (eye ? slider * WARP_IOD_UI
-                                      : -slider * WARP_IOD_UI) : 0.0f;
+        const float K = stereo ? (eye ? slider * WARP_IOD_UI * r->stereoShearIodK
+                                      : -slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
         r->titleQuadEnd[eye] = logoProjectRun(r, p, eye, O, tris, strokes, K, 0,
                                               LOGO_QUAD_MAX,
                                               WARP_STROKE_MIN_HALF_PX);
@@ -201,8 +208,8 @@ void ts_render_title_begin(TsRenderer rr, ts::GameEngine& engine) {
         fbBuildVerts(r, p, fbMesh, O);
         /* @vfp-exempt R3 — ts_render_title_begin per-eye chamber-inject projection (D1 size-floor law). measured n/a. Verified 2026-09-06. */
         for (int eye = 0; eye < nEyes; ++eye) {
-            const float K = stereo ? (eye ? slider * WARP_IOD_UI
-                                          : -slider * WARP_IOD_UI) : 0.0f;
+            const float K = stereo ? (eye ? slider * WARP_IOD_UI * r->stereoShearIodK
+                                          : -slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
             r->titleInjEnd[eye] =
                 logoProjectRun(r, p, eye, O, tris, strokes, K,
                                FB_INJECT_QUAD_BASE * 4,
@@ -263,6 +270,8 @@ void ts_render_title_end(TsRenderer rr) {
 void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     RendererC3D* r = as_c3d(rr);
     if (!r || !r->ready) return;
+    displayModeUpdate(r);   // before FrameBegin -- see the note in ts_render_frame
+    if (!r->target) return; // no top target -- see the same guard in ts_render_frame
 
     // Frame parity (ping-pong): everything below builds into buf[p] BEFORE
     // C3D_FrameBegin, mirroring ts_render_frame's build/issue split.
@@ -279,6 +288,14 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
 
     const bool isRail  = (W.round == ts::WARP_ROUND_RAIL);
     const bool isGates = !isRail;
+
+    // Latch the frame's style/depth scales once; the round's world grid and every
+    // shear below read them back. Classic-at-depth-100 = {1,1,1} = the shipped look.
+    {
+        const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+        r->stereoShearIodK = st.shearIodK; r->stereoPerspIodK = st.perspIodK;
+        r->stereoFocusK    = st.focusK;
+    }
 
     // =========================================================================
     // BUILD REGION — pure CPU, before C3D_FrameBegin.
@@ -452,7 +469,7 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     }
 
     // ---- matrices ------------------------------------------------------------
-    const float slider = osGet3DSliderState();
+    const float slider = sliderState();
     const bool  stereo = (r->targetR != nullptr) && (slider > 0.001f);
     const float aspect = (float)TOP_W / (float)TOP_H;
 
@@ -464,7 +481,7 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     if (warpPauseT > 0.001f) {
         C3D_Mtx orthoUiPause;
         Mtx_OrthoTilt(&orthoUiPause, 0.0f, ts::railgeom::UI_W, 0.0f, 1.0f, -1.0f, 1.0f, true);
-        const float shB = stereo ? warpShear(ts::BOX_ZEYE, slider * WARP_IOD_UI) : 0.0f;
+        const float shB = stereo ? warpShear(ts::BOX_ZEYE, slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
         pauseBuildVerts(r, p, c3dToGlm(orthoUiPause), 0.0f, 0.0f, shB,
                         warpPauseT, /*hazeOn=*/false, stereo ? 2 : 1,
                         ts::pauseBoxHW(engine.pause_box_hw),
@@ -494,11 +511,11 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
         gMvpR = gMvpL;
         if (stereo) {
             C3D_Mtx pL, pR;
-            const float iod = slider * STEREO_MAX_IOD;
+            const float iod = slider * STEREO_MAX_IOD * r->stereoPerspIodK;
             Mtx_PerspStereoTilt(&pL, C3D_AngleFromDegrees(fovDeg), aspect,
-                                1.0f, 50.0f, -iod, STEREO_SCREEN, false);
+                                1.0f, 50.0f, -iod, STEREO_SCREEN * r->stereoFocusK, false);
             Mtx_PerspStereoTilt(&pR, C3D_AngleFromDegrees(fovDeg), aspect,
-                                1.0f, 50.0f,  iod, STEREO_SCREEN, false);
+                                1.0f, 50.0f,  iod, STEREO_SCREEN * r->stereoFocusK, false);
             Mtx_Multiply(&gMvpL, &pL, &gview);
             Mtx_Multiply(&gMvpR, &pR, &gview);
         }
@@ -517,8 +534,8 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     const int nEyes = stereo ? 2 : 1;
     /* @vfp-exempt R3 — ts_render_warp per-eye stroke/dot projection culls and floors (round discard set). measured n/a. Verified 2026-09-06. */
     for (int eye = 0; eye < nEyes; ++eye) {
-        const float K = stereo ? (eye ? slider * WARP_IOD_UI
-                                      : -slider * WARP_IOD_UI) : 0.0f;
+        const float K = stereo ? (eye ? slider * WARP_IOD_UI * r->stereoShearIodK
+                                      : -slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
         int vtop = 0;
         // Both pools hold the star run FIRST (the counts were recorded before
         // the round's own layers were appended), so each run is a plain slice —
@@ -552,7 +569,7 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     // shear (unchanged by this wave).
     int railVtop[2] = { 0, 0 };
     if (isRail && r->particleVbo[p]) {
-        const float shear = stereo ? slider * RAIL_IOD_UI : 0.0f;
+        const float shear = stereo ? slider * RAIL_IOD_UI * r->stereoShearIodK : 0.0f;
         railVtop[0] = railProjectEye(r, p, 0, railPool, O, -shear);
         if (stereo) railVtop[1] = railProjectEye(r, p, 1, railPool, O, shear);
         hwMark(g_vboHW.part, railVtop[0] > railVtop[1] ? railVtop[0] : railVtop[1]);
@@ -562,8 +579,8 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     if (riverOn) {
         /* @vfp-exempt R3 — ts_render_warp river strip per-eye projection (fog/tint bake law). measured n/a. Verified 2026-09-06. */
         for (int eye = 0; eye < nEyes; ++eye) {
-            const float K = stereo ? (eye ? slider * WARP_IOD_UI
-                                          : -slider * WARP_IOD_UI) : 0.0f;
+            const float K = stereo ? (eye ? slider * WARP_IOD_UI * r->stereoShearIodK
+                                          : -slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
             riverProjectEye(r, p, eye, O, riverMesh, K);
         }
     }
@@ -600,11 +617,11 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
                                             TOP_W, TOP_H);
         fbBuildVerts(r, p, fbMesh, O);
 
-        const float railShear = stereo ? slider * RAIL_IOD_UI : 0.0f;
+        const float railShear = stereo ? slider * RAIL_IOD_UI * r->stereoShearIodK : 0.0f;
         /* @vfp-exempt R3 — ts_render_warp chamber re-projection culls/floors (D1 companion law). measured n/a. Verified 2026-09-06. */
         for (int eye = 0; eye < nEyes; ++eye) {
-            const float K = stereo ? (eye ? slider * WARP_IOD_UI
-                                          : -slider * WARP_IOD_UI) : 0.0f;
+            const float K = stereo ? (eye ? slider * WARP_IOD_UI * r->stereoShearIodK
+                                          : -slider * WARP_IOD_UI * r->stereoShearIodK) : 0.0f;
             int v = FB_INJECT_QUAD_BASE * 4;
             v = warpProjectStrokesEye(r, p, eye, O, strokes.s, starStrokeN,
                                       K, v, FB_INJECT_QUAD_CAP, FB_INJECT_MIN_PX);

@@ -91,6 +91,19 @@ public:
         void        (*setMusicPaused)(bool)    = nullptr;
         void        (*setSfxVolume)(float)     = nullptr;  // 0..1
         bool          rebindable               = false;    // Controls screen
+        // True when this platform can actually render stereoscopic 3D (the 3DS
+        // with a parallax barrier). Gates the "3D Style" / "3D Depth" rows: a
+        // null hook, or one returning false (a 2DS / New 2DS XL has no barrier,
+        // and the desktop has no stereo at all), OMITS the rows entirely rather
+        // than showing dead controls -- the same rule as every other hook here.
+        bool        (*hasStereo)()             = nullptr;
+        // True when this platform can show one 800x240 picture across the top
+        // panel (the 3DS's gfxSetWide "800px mode"). Gates the "800px Mode" row:
+        // a null hook (the desktop has no such mode) or a false answer (the
+        // original 2DS, whose top screen cannot) OMITS the row -- the same rule
+        // as hasStereo. Deliberately SEPARATE from hasStereo: the New 2DS XL has
+        // no parallax barrier, so it gets this row and none of the 3D ones.
+        bool        (*hasWideMode)()           = nullptr;
         // ONE LINE AT THE BOTTOM of the full-screen menu, for a platform
         // feature that has something to say (the 3DS updater's state: checking,
         // an offer, a download, an install). Null -> nothing is drawn. It is

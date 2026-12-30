@@ -67,7 +67,12 @@ void saveConfig(const GameConfig& config, const std::string& directory) {
         {"pickup_burst", config.pickup_burst},
         {"arcade_unlocked", config.arcade_unlocked},
         {"pickup_detail", config.pickup_detail},
+        {"stereo_style", config.stereo_style},
+        {"stereo_depth", config.stereo_depth},
+        {"wide_800", config.wide_800},
         {"perf_log", config.perf_log},
+        {"bench_level", config.bench_level},
+        {"bench_secs", config.bench_secs},
         {"burst_test", config.burst_test},
         {"warp_test", config.warp_test},
         {"og_profile", config.og_profile},
@@ -214,7 +219,30 @@ GameConfig loadConfig(const std::string& directory) {
     config.pickup_detail   = getInt(data, "pickup_detail", config.pickup_detail);
     if (config.pickup_detail < 0 || config.pickup_detail >= PICKUP_DETAIL_COUNT)
         config.pickup_detail = PICKUP_DETAIL_AUTO;
+    // Stereo 3D style + depth (see save_load.h). Missing key -> the header
+    // defaults (Deep / 100), so no CONFIG_VERSION bump. Out of range -> the
+    // default, matching how enemy_set / pickup_detail normalise a value this
+    // build does not know. Bounds are literal here (0..1, 0..100) because the
+    // named STEREO_STYLE_* / STEREO_DEPTH_MAX constants live in game/engine.h,
+    // which this data-only translation unit does not include.
+    config.stereo_style    = getInt(data, "stereo_style", config.stereo_style);
+    if (config.stereo_style < 0 || config.stereo_style > 1)
+        config.stereo_style = 0;   // Deep
+    config.stereo_depth    = getInt(data, "stereo_depth", config.stereo_depth);
+    if (config.stereo_depth < 0)   config.stereo_depth = 0;
+    if (config.stereo_depth > 100) config.stereo_depth = 100;
+    // 800px wide top-screen mode (see save_load.h). Missing key -> false = the
+    // two-eye 400x240 pair = today, so no CONFIG_VERSION bump. Nothing to range
+    // check: a bool has no out-of-range value, and the 3DS front end re-gates
+    // the loaded value on the console model every frame, so a hand-edited true
+    // cannot reach a console that has no wide mode.
+    config.wide_800        = getBool(data, "wide_800", config.wide_800);
     config.perf_log        = getBool(data, "perf_log", config.perf_log);
+    // Benchmark harness (save_load.h). Plain ints with no range to police: a
+    // negative bench_level means "unpinned", which is the default, and a silly
+    // bench_secs only shortens a run that only a bench build can start.
+    config.bench_level     = getInt(data, "bench_level", config.bench_level);
+    config.bench_secs      = getInt(data, "bench_secs",  config.bench_secs);
     config.burst_test      = getBool(data, "burst_test", config.burst_test);
     config.album_sync = getBool(data, "album_sync", config.album_sync);
     config.shot_intensity = getInt(data, "shot_intensity", config.shot_intensity);

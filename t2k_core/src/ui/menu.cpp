@@ -36,6 +36,14 @@ namespace {
 // game, so the option reads "2010" rather than "Classic". Display verbiage
 // only: the internal EnemySet / PICKUP_BURST ids are unchanged.
 const char* STYLE_OPTS[] = { "2010", "Arcade" };
+// The "3D Style" row's labels, indexed by GameConfig::stereo_style (engine.h
+// STEREO_STYLE_DEEP / STEREO_STYLE_CLASSIC). Deep is index 0 = the default.
+const char* STEREO_OPTS[] = { "Deep", "Classic" };
+// The "3D Style" row's label count must equal the style range, or the CHO row
+// could cycle to an index with no label (or never reach a real style). Assert the
+// coupling rather than assume it, exactly as the Style row does above.
+static_assert(sizeof(STEREO_OPTS) / sizeof(STEREO_OPTS[0]) == STEREO_STYLE_COUNT,
+              "3D Style coupling: STEREO_OPTS labels and STEREO_STYLE_COUNT must match");
 // The Style row couples enemy_set and pickup_burst to one control, so their
 // value ranges must match exactly or the coupling would write an out-of-range
 // pickup_burst. Both are 2 (2010 / Arcade); assert it rather than assume it.
@@ -182,6 +190,13 @@ void Menu::build() {
     const bool hasTracks = (hooks_.trackCount != nullptr && hooks_.trackName != nullptr
                             && hooks_.trackSelect != nullptr);
     const bool hasSfx = (hooks_.setSfxVolume != nullptr);
+    // Stereo rows only where the platform can actually put two images on the
+    // panel (see menu.h). Null hook or a false answer -> rows omitted.
+    const bool hasStereo = (hooks_.hasStereo != nullptr) && hooks_.hasStereo();
+    // The 800px row needs a panel that can show one wide picture (see menu.h).
+    // Independent of hasStereo -- the New 2DS XL has no barrier but does take
+    // wide mode -- so it is asked separately rather than folded into the above.
+    const bool hasWide   = (hooks_.hasWideMode != nullptr) && hooks_.hasWideMode();
     // The Album row needs the whole album trio AND the track picker it writes
     // through; and it only exists if this card actually carries albums.
     const bool hasAlbums = (hasTracks && hooks_.albumCount != nullptr
@@ -239,6 +254,28 @@ void Menu::build() {
         style.pi2 = &cfg_->pickup_burst;
         screens_[SCR_OPTIONS][n++] = style;
     }
+    // STEREO 3D rows -- only on a platform with a parallax barrier (hasStereo).
+    // "3D Style" picks Deep (world zero-parallax plane pushed further back, so
+    // nearer tube geometry reads more in front of the panel; the ship itself
+    // stays behind the glass) vs Classic (the shipped look); "3D Depth" scales
+    // the stereo STRENGTH (interocular separation) 0..100, independent of the
+    // hardware 3D slider, which alone still decides mono vs stereo. Both write
+    // straight into the config and apply live through applyLive() ->
+    // applyConfigToEngine, so the world behind the pause menu re-renders the
+    // instant you change them.
+    if (hasStereo) {
+        screens_[SCR_OPTIONS][n++] = CHO("3D Style", &cfg_->stereo_style,
+                                         STEREO_OPTS, STEREO_STYLE_COUNT);
+        screens_[SCR_OPTIONS][n++] = SLD("3D Depth", &cfg_->stereo_depth,
+                                         0, STEREO_DEPTH_MAX, 10);
+    }
+    // THE 800PX (WIDE) ROW -- only on a panel that can show one wide picture
+    // (hasWideMode), and off by default. It picks the DISPLAY MODE, not the 3D
+    // look above: with this on and the hardware 3D slider snapped down the top
+    // screen shows one 800x240 picture instead of the two eyes' 400x240 pair,
+    // and raising the slider gives stereo back whatever this row says. The
+    // slider alone decides, so the row can never strand a console in wide mode.
+    if (hasWide) screens_[SCR_OPTIONS][n++] = TOG("800px Mode", &cfg_->wide_800);
     // NO "Pickup Detail" ROW, and that is deliberate -- see constants.h
     // PICKUP_DETAIL_*. Auto is the shipped behaviour; Full exists only so the
     // LOD can be A/B'd in one session, and it is a CONFIG-ONLY instrument like

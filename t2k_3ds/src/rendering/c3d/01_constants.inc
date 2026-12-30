@@ -21,6 +21,52 @@ constexpr ts::phase::Rate K_MULT_WOBBLE = ts::phase::fromPiPerMs(0.00017);
 constexpr int TOP_W = 400;
 constexpr int TOP_H = 240;
 
+// ---- the top screen's display mode ("800px mode", GameConfig::wide_800) -----
+// The panel has two shapes, not three. MONO and STEREO share the 400x240 pair
+// (main_3ds sets gfxSet3D(true) once at boot and the slider alone gates the
+// right eye), so the only real second state is the one 800x240 picture: the
+// framebuffer is sideways, so it is TOP_H wide by TOP_W_WIDE tall.
+constexpr int TOP_W_WIDE = TOP_W * 2;   // 800: the wide top screen's long axis
+
+enum { DISPLAY_STEREO = 0, DISPLAY_WIDE = 1 };
+
+// A slider sitting exactly on the bottom of its travel jitters, and an emulator
+// can hand back a NaN; both mean "down". Same deadband n2o's wide mode uses.
+constexpr float WIDE_SLIDER_FLOOR = 0.02f;
+
+// Frames the new wish must hold before the panel is actually moved. Rebuilding
+// targets is not a per-frame operation; this is what stops a slider brushing the
+// cutoff from rebuilding them every other frame. The first change after boot
+// goes through at once (RendererC3D::displayKnown).
+constexpr int MODE_STEADY = 3;
+
+// ---- 3D SLIDER OVERRIDE -- MEASUREMENT INSTRUMENT, NEVER SHIPPED ------------
+// The stereo path is gated on the PHYSICAL slider, which makes the mono/stereo
+// axis of a profiling matrix un-automatable: someone has to walk over and move it
+// between runs. T2K_FORCE_SLIDER pins the reported value so a capture matrix can
+// sweep it unattended over netload_stub.
+//
+// WHY THE MATRIX: the PICA200 is IDENTICAL on both 3DS models (same silicon,
+// same clock) -- only the CPU differs, 268 vs 804 MHz. So a 2x2 of
+// {og_profile on/off} x {slider 0/1} gives four equations in two unknowns and
+// lets GPU frame time be SOLVED for, instead of inferred from gpu_wait, which
+// is an overlap term and has already been misread once in this project.
+//   New + mono   -> the floor
+//   New + stereo -> CPU is fast, so the delta is ~pure GPU per-eye cost
+//   OG  + mono   -> GPU matches New+mono, so the delta is ~pure CPU cost
+//   OG  + stereo -> both maxed
+// A shipping build defines nothing and calls the real slider.
+//
+// EVERY raw osGet3DSliderState() read in this renderer goes through here -- a
+// single un-overridden site would make a swept capture silently mixed.
+static inline float sliderState() {
+#if defined(T2K_FORCE_SLIDER)
+    return (float)(T2K_FORCE_SLIDER) * 0.01f;   // integer percent -> 0..1
+#else
+    return osGet3DSliderState();
+#endif
+}
+
 // Distance fog (matches the GL FOG_START/END/COLOR). Computed f32 per-vertex and
 // applied via a TEV INTERPOLATE stage riding the vertex-color alpha — NOT the
 // PICA hardware FogLut, which bands at distance off the coarse f24 1/w index
@@ -115,6 +161,67 @@ constexpr float LINE_HALFPX_SCALE = 0.35f;
 // is a clean gradient 0 -> 50% of the old maximum.
 constexpr float STEREO_MAX_IOD = 0.10f;
 constexpr float STEREO_SCREEN  = 2.0f;
+
+// ---- selectable 3D styles (GameConfig::stereo_style / engine.stereo_style) --
+// The two looks, using n2o-remastered as the behavioural reference (n2o_core/
+// src/game/view.c: DEEP_GLASS 2.0, DEEP_PARALLAX 0.64, deep default true).
+//
+// WHAT DEEP ACTUALLY DOES (corrected after adversarial review -- the earlier
+// wording here claimed the ship "stands in front of the glass", which is FALSE
+// for T2K's camera). The WORLD perspective's zero-parallax plane sits at roughly
+// STEREO_SCREEN/scale ~ 1.67 world units in Classic; Deep doubles that distance
+// (focusK = 2.0) to ~3.33. T2K's camera standoff is 5.25 lanes (camera.h
+// STANDOFF), so the SHIP STAYS BEHIND THE GLASS in both styles -- Deep only
+// pulls geometry nearer than ~3.33 (the closest tube walls / near gates) out in
+// front of the panel. It is a stronger, more front-weighted read, not a
+// pop-the-player-out effect.
+//
+// `depth` (0..100) scales stereo STRENGTH (d = depth*0.01). The display mode
+// (mono/stereo) is still chosen from the RAW hardware slider everywhere it is
+// read, so depth 0 flattens the effect toward mono WITHOUT moving the
+// convergence plane and never forces mono (the n2o split: eyes get
+// raw_slider * depth_factor, mode judged on raw_slider alone).
+//
+// THREE scales, not one: the world perspective and the shear layers share the
+// style/depth INPUTS but cannot share a single output scale.
+//   * World perspective (Mtx_PerspStereoTilt): far-field per-eye disparity is
+//     iod*scale/(2*screen). Deep must land at 0.64x Classic far-field WHILE
+//     screen is doubled, so its IOD must be 0.64*2.0 = 1.28x (perspIodK), NOT
+//     0.64x -- doubling screen already halves the far field, so a 0.64x IOD
+//     would land at 0.32x. The zero-plane slope is iod itself, so Deep's slope
+//     is 1.28x Classic. This is n2o's apart=0.64 with apart*convergence=1.28.
+//   * Shear layers (title/logo, warp strokes/river/rail/chamber, pause melt/box,
+//     gameover melt/text, UI batch): these anchor to FIXED UI focus planes
+//     (WARP_FOCUS_ZEYE / BOX_ZEYE / MELT_ZEYE / GO_*_ZEYE / RAIL_FOCUS_EYE_Z)
+//     that the comfort law keeps put -- text and reticles must not drift with the
+//     convergence. Their shear magnitude scales by shearIodK = 0.64*d and their
+//     far-field lands at 0.64x with NO convergence term.
+// Classic at depth 100 returns {1,1,1} -- byte-for-byte today's shipped look.
+constexpr float STEREO_DEEP_GLASS    = 2.0f;   // convergence / zero-parallax scale
+constexpr float STEREO_DEEP_PARALLAX = 0.64f;  // far-field parallax scale
+
+struct StereoTerms { float shearIodK; float perspIodK; float focusK; };
+
+// Shared INPUTS (style/depth), separate OUTPUT scales -- see the block above for
+// why world perspective and shear layers cannot share one scale. Callers multiply
+// their existing constant by the component that matches their layer; they never
+// replace it. `style`/`depth` are the engine's already-clamped mirror fields
+// (config_apply.cpp). An unknown style falls through to Deep, matching
+// config_apply's normalisation.
+inline StereoTerms stereoTerms(int style, int depth) {
+    const float d = (float)depth * 0.01f;   // 0..1 strength
+    StereoTerms t;
+    if (style == ts::STEREO_STYLE_CLASSIC) {
+        t.shearIodK = d;
+        t.perspIodK = d;
+        t.focusK    = 1.0f;
+    } else {   // Deep (the default, and any unexpected value)
+        t.shearIodK = STEREO_DEEP_PARALLAX * d;
+        t.perspIodK = STEREO_DEEP_PARALLAX * STEREO_DEEP_GLASS * d;   // 1.28*d
+        t.focusK    = STEREO_DEEP_GLASS;
+    }
+    return t;
+}
 
 // Compile-time kill switch for the web VECTOR GLOW (the additive tube-border
 // wireframe drawn over the scene in drawGlowWire). Flip to false to A/B its fill

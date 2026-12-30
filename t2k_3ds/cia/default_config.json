@@ -89,6 +89,8 @@
   "shot_intensity": 65,
   "soundtrack": 3,
   "soundtrack_name": "Album: Tempest 2000",
+  "stereo_depth": 100,
+  "stereo_style": 0,
   "visual_sync_ms": 0,
   "warp_feedback": true,
   "warp_test": "",
@@ -99,5 +101,6 @@
   "web_glow": 1,
   "web_glow_pct": 150,
   "web_texture_brightness_pct": 150,
-  "web_transparent": true
+  "web_transparent": true,
+  "wide_800": false
 }

@@ -48,6 +48,35 @@ struct RendererC3D {
     // 2x/4x depending on which AA mode fit VRAM. Used by the gameplay viewport.
     int rtW = TOP_H, rtH = TOP_W;
 
+    // The AA mode ts_render_create settled on, remembered rather than local: a
+    // display-mode change rebuilds the same targets later and has to repeat
+    // whichever mode actually fit VRAM, not the one it hoped for.
+    int  aaHMul  = 1, aaWMul = 1;
+    u32  aaScale = GX_TRANSFER_SCALE_NO;
+
+    // The hardware-AA ask. There is NO runtime control of it: the engine already
+    // picks the best AA that fits video memory, and the only reason to pin the
+    // other arm is a profiling A/B, so this is written ONCE in ts_render_create
+    // from the T2K_FORCE_AA build flag (0 = force the plain 1x1 target; anything
+    // else = the shipped 2x1 supersample with its 1x1 fallback). A shipping build
+    // defines nothing and gets true, i.e. exactly today's boot choice.
+    bool aaAsk   = true;
+
+
+    // Top-screen display mode (04_setup.inc). `wideAsk` is what the platform
+    // pushed in (ts_c3d_set_wide_mode, already gated on console model); the RAW
+    // slider decides whether it is honoured. displayMode is what the panel is
+    // actually showing, and defaults to the shipped pair with displayKnown false
+    // so the first frame that wants something else gets it immediately.
+    // wideFailed is sticky until the next fresh ask: a console with no VRAM for
+    // the wide target must not run the whole transition dance every frame.
+    bool wideAsk      = false;
+    bool wideFailed   = false;
+    int  displayMode  = DISPLAY_STEREO;
+    bool displayKnown = false;
+    int  modeWanted   = DISPLAY_STEREO;
+    int  modeSteady   = 0;
+
     C3D_RenderTarget* target = nullptr;
     C3D_RenderTarget* targetR = nullptr;   // right-eye target (stereoscopic 3D)
     // Bottom-screen overlay (touch panel). Lazy-created on the first frame the

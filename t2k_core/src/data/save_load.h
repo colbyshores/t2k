@@ -268,6 +268,44 @@ struct GameConfig {
     // like burst_test.
     int pickup_detail = PICKUP_DETAIL_AUTO;
 
+    // STEREO 3D STYLE + DEPTH (3DS). The two selectable 3D looks and a
+    // user strength dial, using n2o-remastered as the behavioural reference
+    // (n2o_core/src/game/view.c: DEEP_GLASS 2.0 / DEEP_PARALLAX 0.64, deep
+    // default true).
+    //   stereo_style: 0 = Deep (world zero-parallax plane pushed x2 further
+    //                          behind the glass -- ~1.67 to ~3.33 world units --
+    //                          with far-field parallax pulled to x0.64; the ship
+    //                          itself stays behind the glass because the camera
+    //                          standoff is 5.25, so only nearer tube geometry
+    //                          pops in front), 1 = Classic (the shipped look,
+    //                          unchanged).
+    //   stereo_depth: 0..100 stereo STRENGTH, 100 = today's tuned IOD. It scales
+    //                          the interocular separation only -- NOT the
+    //                          convergence plane -- and the display mode
+    //                          (mono/stereo/wide) is still chosen from the RAW
+    //                          hardware 3D slider, so depth 0 flattens the
+    //                          effect without ever forcing mono.
+    // NO CONFIG_VERSION BUMP, deliberately: a missing key yields the header
+    // defaults (Deep / 100), which is the desired new out-of-box behaviour, so a
+    // stale on-disk value cannot be WRONG here, only absent -- the same
+    // soundtrack_name / warp_feedback / enemy_set doctrine as above.
+    int stereo_style = 0;    // 0 = Deep, 1 = Classic (see engine.h STEREO_STYLE_*)
+    int stereo_depth = 100;  // 0..100, 100 = today's tuned stereo strength
+
+    // 800PX (WIDE) TOP-SCREEN MODE (3DS). One 800x240 picture across the whole
+    // top panel in place of the two eyes' 400x240 pair, taken ONLY while the
+    // hardware 3D slider is snapped down -- raising the slider gives stereo back
+    // whatever this says. The mode is chosen from the RAW slider, never from
+    // stereo_depth, so a depth of nothing cannot pin the panel into wide.
+    // OFF by default: the stereo pair is the shipped look. The row is omitted
+    // where the console cannot do it (the original 2DS -- see menu.h's
+    // hasWideMode) and on the desktop, which has no such mode; the 3DS front end
+    // re-gates the loaded value on the console model every frame, so a
+    // hand-edited config cannot ask for wide on hardware that has no wide mode.
+    // NO CONFIG_VERSION BUMP, deliberately: a missing key is false, which IS
+    // today's behaviour -- the stereo_style / warp_feedback doctrine above.
+    bool wide_800 = false;
+
     // Write sdmc:/3ds/t2k/perf.log (3DS only): per-60-frame cpu/gpu and the
     // grid/tex/ent/line/fx/part sub-timers. Was a compile-time constant, which
     // meant every on-device measurement needed a rebuild-and-repush before you
@@ -278,6 +316,18 @@ struct GameConfig {
     // Which processor expands line segments into quads on 3DS.
     // SEG_EXPAND_* and the reasoning live in game/constants.h.
     int seg_expand = SEG_EXPAND_AUTO;
+
+    // BENCHMARK HARNESS (3DS). bench_level >= 0 pins attract mode to that level so
+    // a perf capture is REPRODUCIBLE: the autopilot is deterministic and nothing
+    // seeds rand(), so boot -> idle -> capture gives byte-comparable workloads
+    // across builds. An instrument, never on in a real run (the burst_test
+    // precedent). See ui/attract.h pickLevel for why the two 2026-09-07 hardware
+    // A/Bs needed it.
+    int bench_level = -1;
+    // How long an unattended bench run lasts before the app self-quits and
+    // chain-loads back to netload_stub. 10 minutes is ~9 attract cycles
+    // (20 s idle + 45 s slice), which is a few hundred perf windows.
+    int bench_secs  = 600;
 
     // TEST KNOB: re-fire the pickup burst at the claw every couple of seconds
     // (game_step.cpp) so a burst style can be looked at on device without
