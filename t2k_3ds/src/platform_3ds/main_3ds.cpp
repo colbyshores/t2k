@@ -205,17 +205,30 @@ static void applyNew3dsSpeedup() {
 // failure or an unrecognised model reports "no stereo" -- the conservative
 // answer, because a missing row is a cosmetic loss while a dead row is exactly
 // the trap this menu's whole design refuses.
+struct SystemModelInfo {
+    bool known;
+    u8 model;
+};
+
+// Query CFGU once for the whole process (open, read, close; never hold the
+// service across an applet transition) and let every capability/policy test
+// share the cached answer. Unknown stays unknown; each caller decides which
+// conservative answer that needs (no dead menu rows, bottom screen kept lit).
+static const SystemModelInfo& systemModelInfo() {
+    static const SystemModelInfo info = [] {
+        SystemModelInfo r{false, 0xFF};
+        if (R_SUCCEEDED(cfguInit())) {
+            r.known = R_SUCCEEDED(CFGU_GetSystemModel(&r.model));
+            cfguExit();
+        }
+        return r;
+    }();
+    return info;
+}
+
 static bool systemHasStereo() {
-    static int cached = -1;   // -1 unknown, 0 no, 1 yes
-    if (cached >= 0) return cached == 1;
-    u8 model = 0xFF;
-    bool ok = false;
-    if (R_SUCCEEDED(cfguInit())) {
-        ok = R_SUCCEEDED(CFGU_GetSystemModel(&model));
-        cfguExit();
-    }
-    cached = (ok && model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL) ? 1 : 0;
-    return cached == 1;
+    const SystemModelInfo& m = systemModelInfo();
+    return m.known && m.model != CFG_MODEL_2DS && m.model != CFG_MODEL_N2DSXL;
 }
 
 // Can this console show one 800x240 picture on the top screen? Every model that
@@ -230,16 +243,8 @@ static bool systemHasStereo() {
 // still falls back on its own if the wide target or the mode does not come up
 // (RendererC3D::wideFailed), which is a VRAM question this probe cannot see.
 static bool systemSupportsWideMode() {
-    static int cached = -1;   // -1 unknown, 0 no, 1 yes
-    if (cached >= 0) return cached == 1;
-    u8 model = 0xFF;
-    bool ok = false;
-    if (R_SUCCEEDED(cfguInit())) {
-        ok = R_SUCCEEDED(CFGU_GetSystemModel(&model));
-        cfguExit();
-    }
-    cached = (ok && model != CFG_MODEL_2DS) ? 1 : 0;
-    return cached == 1;
+    const SystemModelInfo& m = systemModelInfo();
+    return m.known && m.model != CFG_MODEL_2DS;
 }
 
 // Human name for this console, for the perf.log condition header. Same one-shot
@@ -249,33 +254,54 @@ static bool systemSupportsWideMode() {
 // capture is worse than an honest blank. Every label is a string literal, so the
 // cached pointer below needs no buffer and no copy.
 static const char* systemModelName() {
-    static const char* cached = nullptr;
-    if (cached) return cached;
-    u8 model = 0xFF;
-    const char* name = "unknown";
-    if (R_SUCCEEDED(cfguInit())) {
-        if (R_SUCCEEDED(CFGU_GetSystemModel(&model))) {
-            switch (model) {
-                case CFG_MODEL_3DS:    name = "old3DS";    break;
-                case CFG_MODEL_3DSXL:  name = "old3DS-XL"; break;
-                case CFG_MODEL_N3DS:   name = "new3DS";    break;
-                case CFG_MODEL_N3DSXL: name = "new3DS-XL"; break;
-                case CFG_MODEL_2DS:    name = "2DS";       break;
-                case CFG_MODEL_N2DSXL: name = "new2DS-XL"; break;
-                default: break;
-            }
-        }
-        cfguExit();
+    const SystemModelInfo& m = systemModelInfo();
+    if (!m.known) return "unknown";
+    switch (m.model) {
+        case CFG_MODEL_3DS:    return "old3DS";
+        case CFG_MODEL_3DSXL:  return "old3DS-XL";
+        case CFG_MODEL_N3DS:   return "new3DS";
+        case CFG_MODEL_N3DSXL: return "new3DS-XL";
+        case CFG_MODEL_2DS:    return "2DS";
+        case CFG_MODEL_N2DSXL: return "new2DS-XL";
+        default:               return "unknown";
     }
-    cached = name;
-    return cached;
+}
+
+// The original wedge 2DS shares one rigid LCD panel and one backlight for both
+// screens: GSPLCD_PowerOffBacklight(BOTTOM) blanks the whole display (game and
+// audio keep running). Unknown model keeps the same safe answer -- never power
+// it off -- while every clamshell (including New 2DS XL) keeps its normal dark
+// bottom screen. GSPLCD_SCREEN_BOTTOM is the known-working shared-backlight
+// control on Old 2DS; BOTH is unverified there.
+static bool systemHasSinglePanel() {
+    const SystemModelInfo& m = systemModelInfo();
+    return !m.known || m.model == CFG_MODEL_2DS;
+}
+
+static void logBacklightPolicy() {
+    const SystemModelInfo& m = systemModelInfo();
+    if (!m.known)
+        std::fprintf(stderr, "[backlight] bottom stays on (model unknown)\n");
+    else if (m.model == CFG_MODEL_2DS)
+        std::fprintf(stderr, "[backlight] bottom stays on (one LCD panel)\n");
+    else
+        std::fprintf(stderr, "[backlight] bottom can go dark\n");
 }
 
 // Bottom-screen backlight, one command per call with a TRANSIENT gsp::Lcd
 // session (see the call at boot). Never holds the service across an applet
 // transition, and every step is failure-guarded: a stubbed GSPLCD (emulators)
 // just leaves the screen lit, which is a cosmetic loss, not a broken game.
+// On a single-panel console (Old 2DS or unknown model) a power-off request is
+// suppressed entirely; lighting still goes through the BOTTOM bit.
 static void setBottomBacklight(bool on) {
+    if (systemHasSinglePanel()) {
+        if (!on) return;   // never darken the one shared panel
+        if (R_FAILED(gspLcdInit())) return;
+        GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
+        gspLcdExit();
+        return;
+    }
     if (R_FAILED(gspLcdInit())) return;
     if (on) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
     else    GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTTOM);
@@ -393,6 +419,7 @@ int main(int argc, char** argv) {
     // a handful of times per session -- this is not a hot path). Holding the
     // session open across HOME/sleep is the one thing here that can interact
     // with the OS's own applet handover, and we get nothing for the risk.
+    logBacklightPolicy();
     setBottomBacklight(false);
 
     // Build the sin/cos/atan lookup tables once at boot, before any geometry
