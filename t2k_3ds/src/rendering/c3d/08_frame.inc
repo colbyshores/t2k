@@ -17,6 +17,34 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     RendererC3D* r = as_c3d(rr);
     if (!r || !r->ready) return;
 
+    // Top-screen display mode (800px mode), decided from the raw slider BEFORE
+    // this frame begins -- a mode change drains the queue and moves targets, so
+    // it can never happen inside a frame. Idempotent and gfx-call-free when the
+    // mode already matches what is wanted, which is every frame but the rare one
+    // that actually changes. See the block in 04_setup.inc.
+    displayModeUpdate(r);
+    // The profiling condition, latched here beside g_perfDetail so perfAccum can
+    // print what this run actually is (see 07_perf.inc). Plain stores -- no
+    // branch, no syscall, no allocation -- and they are read only when perf_log is
+    // on. Latched AFTER displayModeUpdate so "real" is the mode the panel is
+    // showing this frame, not the one it wanted, and BEFORE the no-target bail so
+    // a run that never got a target still describes itself.
+    g_perfLevel    = engine.current_level;
+    g_perfRtW      = r->rtW;
+    g_perfRtH      = r->rtH;
+    g_perfAaAsk    = r->aaAsk;
+    g_perfAaReal   = (r->aaScale == GX_TRANSFER_SCALE_X);
+    g_perfWideAsk  = r->wideAsk;
+    g_perfWideReal = (r->displayMode == DISPLAY_WIDE);
+    // No top target means there is nothing to draw into. That is only reachable
+    // when a target rebuild failed for want of VRAM (boot create bails earlier,
+    // and r->ready is set from the VBOs, not the targets), and every drawScene
+    // below derefs r->target unconditionally -- C3D_RenderTargetClear on a null
+    // target is a svcBreak, not a no-op. Skipping the frame keeps the last
+    // presented picture rather than taking the app down, and the next deliberate
+    // 800px toggle gets a chance to build one.
+    if (!r->target) return;
+
     // Frame pipelining parity (see RendererC3D::frame + the ping-pong note at
     // the struct). Incremented ONCE, here, at the top — everything below reads
     // this SAME `p` for the whole call (both the BUILD region below and the

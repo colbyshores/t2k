@@ -43,7 +43,34 @@ constexpr int LEVEL_MAX = 50;
 
 // Never twice in a row: with a 20 s idle between demos, a repeat reads as a bug.
 // `prev` is the last level demoed, or -1 for none.
-inline int pickLevel(int prev) {
+//
+// `pin` >= 0 OVERRIDES the choice, and it is a BENCHMARK HARNESS, not a feature
+// (GameConfig::bench_level, off by default, never on in a real run -- the
+// burst_test / gameover_test / highscore_test precedent).
+//
+// WHY IT EXISTS. Two hardware A/Bs on this project failed for the same reason:
+// the workload was a human playing, and a human plays different levels with
+// different lane counts, web shapes, enemy rosters and segment loads every
+// session, so a 10% change hides under a 40% swing in what was on screen.
+// Attract mode already solves this and nobody had noticed: the autopilot is
+// deterministic (game/demo_ai.h -- nearest-to-rim target, short-way-round
+// steer, fire when aligned) and NOTHING IN THIS TREE CALLS srand(), so rand()
+// runs from the default seed and the enemy stream is identical every boot.
+// Pin the level and the whole session becomes reproducible: boot, wait out
+// IDLE_MS, capture. No hands, no variance, and the same content on the machine
+// before and after a change.
+//
+// NB it is reproducible in SIM TIME, not frame-for-frame: game_advance steps a
+// fixed TICK_MS off a real-time accumulator, so a slower build takes more wall
+// clock to reach the same tick. That is the right invariant for this purpose --
+// the CONTENT at a given tick is identical, so a 60-frame perf window covers
+// the same work in both runs.
+//
+// The DEFAULT ARGUMENT is what keeps this shared with the desktop build: t2k_pc
+// calls pickLevel(prev) and is untouched by the harness, exactly as it is by
+// every other 3DS-only instrument.
+inline int pickLevel(int prev, int pin = -1) {
+    if (pin >= 0) return pin;
     if (LEVEL_MAX <= 1) return 0;
     int lv = std::rand() % LEVEL_MAX;
     if (lv == prev) lv = (lv + 1) % LEVEL_MAX;

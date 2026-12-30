@@ -72,6 +72,42 @@ static bool g_perfSegGpu = false;  // PoC: which expansion path ran this frame
 // nothing when PERF_LOG is false, like every other timer here.
 static u64  g_perfGwTicks = 0;
 static int  g_perfWindow = 0;      // PoC: perf window index, flips the path
+
+// ---- PROFILING CONDITION ---------------------------------------------------
+// A perf number means nothing without the condition it was taken in, and half of
+// that condition is invisible in the numbers: the same binary with the slider
+// pinned vs the real slider, AA forced off, wide forced on, OG clocks vs New,
+// level 20 pinned vs whatever attract happened to pick. perfAccum prints all of
+// it ONCE per run as `# cond` lines, so a pulled perf.log is self-describing and
+// an A/B cannot silently compare two different conditions.
+//
+// The platform half arrives as ONE pre-formatted string from main_3ds.cpp,
+// because the renderer has no business knowing the console model or the bench
+// arm -- the same 3DS-local rule as ts_c3d_set_wide_mode, and declared locally
+// there for the same reason (render.h is the seam every backend implements).
+// It is COPIED, not retained: the caller owns the buffer.
+static char g_perfCond[224] = "";
+
+// The renderer's own half, latched per frame in 08_frame.inc beside
+// g_perfDetail. "ask" is what this build wanted, "real" is what the hardware
+// actually gave -- they differ whenever a target would not fit video memory, and
+// a capture that does not record the difference reads as a mystery regression.
+static int  g_perfLevel    = -1;
+static int  g_perfRtW      = 0;
+static int  g_perfRtH      = 0;
+static bool g_perfAaAsk    = true;
+static bool g_perfAaReal   = false;
+static bool g_perfWideAsk  = false;
+static bool g_perfWideReal = false;
+
+void ts_c3d_set_perf_cond(const char* cond) {
+    // Hand copy, not snprintf: the buffer is fixed and the input is a
+    // caller-formatted line of unknown length, and a truncation warning here
+    // would be the whole cost of a cleaner idiom.
+    int i = 0;
+    for (; cond && cond[i] != '\0' && i + 1 < (int)sizeof(g_perfCond); ++i) g_perfCond[i] = cond[i];
+    g_perfCond[i] = '\0';
+}
 // THE `fx` TIMER'S LABEL WAS A LIE, AND IT COST A WRONG SEARCH.
 //
 // perfAccum's own comment called this window "fx(bonus+nolives)". It is
@@ -96,6 +132,16 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
                       u64 tPre, u64 tPost, u64 tEnd, u64 partTicks,
                       u64 fxBonus, u64 fxStars, u64 fxMid,
                       u64 fxPopup, u64 fxScore) {
+    // Drain the capacity-drop counter BEFORE the logging guard, not after it.
+    // perfDrop() counts unconditionally (it cannot see PERF_LOG, which is
+    // declared further down the translation unit than its drop sites), so if this
+    // returned first every drop recorded while perf_log was off -- boot, the menu,
+    // a run where the knob was flipped on mid-session -- would land in the first
+    // window that IS logged, and that window would report drops it did not cause.
+    // Discarding them here is the honest answer: there was no window to charge
+    // them to. Frame-thread only, like every other counter in here.
+    const unsigned dropsThisFrame = g_perfDropCount;
+    g_perfDropCount = 0;
     if (!PERF_LOG) return;
     static int    n = 0, sample = 0;
     static float cpuSum = 0, waitSum = 0, totSum = 0, cpuMax = 0;
@@ -128,6 +174,25 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
     // construction -- a drift there means a timestamp moved.
     static float gXfSum=0, gLtSum=0, gTxSum=0, gFlSum=0;
     static float gXfMax=0, gLtMax=0, gTxMax=0, gFlMax=0;
+    // WINDOW SPREAD. `frame=` has always been the 60-frame MEAN, which is exactly
+    // the statistic that hides a pacing problem: a window that is 59 comfortable
+    // frames and one 40 ms hitch averages to a fine number and feels terrible.
+    // So keep min and max alongside, and the same for gpu_wait, whose mean is an
+    // overlap term this project has already misread once. "worst" is the max; it
+    // is printed under that name because that is the question being asked.
+    static float totMin = 0, totMax = 0, waitMax = 0;
+    // LINEAR HEAP LOW-WATER MARK, sampled per frame. Every fallible allocation
+    // this renderer makes -- level textures, a rebuilt top target, the wide
+    // 480x800 colour buffer -- comes from this pool, and citro3d exposes no
+    // equivalent query for PICA texture memory, so this is the pool whose
+    // exhaustion a capture can actually be blamed on. The boot value is already
+    // in tex.log; this is the running minimum, which is the one that predicts an
+    // allocation failure during play. Unsigned max is the "not yet sampled"
+    // sentinel, because 0 is a real (and alarming) value it must not shadow.
+    static unsigned linMin = 0xFFFFFFFFu;
+    // Primitives dropped for want of buffer space this window -- see perfDrop()
+    // in 02_types.inc. Drained here, so a window reports its own drops.
+    static unsigned dropSum = 0;
     static FILE*  plog = nullptr;
     static bool   opened = false;
     // build = CPU geometry build BEFORE FrameBegin (this is what overlaps the prior
@@ -171,6 +236,13 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
     const float pt = perfTicksToMs(partTicks);                     // particle text + shatter dots, also a subset of fx
     cpuSum += cpu; waitSum += wait; totSum += tot; buildSum += build; issueSum += issue;
     if (cpu > cpuMax) cpuMax = cpu;
+    if (wait > waitMax) waitMax = wait;
+    // n is still the count of frames ALREADY in the window, so 0 here means this
+    // is the first frame and totMin/totMax have nothing to compare against yet.
+    if (n == 0 || tot < totMin) totMin = tot;
+    if (tot > totMax) totMax = tot;
+    { const unsigned lf = (unsigned)linearSpaceFree(); if (lf < linMin) linMin = lf; }
+    dropSum += dropsThisFrame;
     gSum+=g; txSum+=tx; eSum+=e; lSum+=l; fSum+=f; ptSum+=pt;
     gXfSum+=gxf; gLtSum+=glt; gTxSum+=gtx; gFlSum+=gfl;
     // PoC split of `line`: gen = buildAll (world-space segments, once per
@@ -194,14 +266,45 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
             // screen at 240p is not realistic.
             if (plog) std::fprintf(plog, "# build %s  %s\n",
                                    T2K_BUILD_REV, T2K_BUILD_DATE);
+            // THE CONDITION HEADER, written once, before any window. Two lines:
+            // the platform's own description (console model, clocks, the bench
+            // arm, the forced-condition flags) and the renderer's, which is the
+            // only one that can say what the hardware ACTUALLY gave -- asking for
+            // 2x1 AA and getting 1x1 because the oversized target would not fit
+            // is a different measurement, and a capture that cannot tell them
+            // apart is worse than no capture.
+            //
+            // Deliberately NOT using any of the stage names (grid/line/fx/part/
+            // build/issue) in these lines: tools/runner/gates_vfp.py harvests
+            // stage timings out of this file by regex, and a word like "build"
+            // sitting next to a number here would be read as a timing.
+            if (plog) {
+                std::fprintf(plog, "# cond %s\n",
+                             g_perfCond[0] ? g_perfCond : "(platform condition not reported)");
+#ifdef T2K_FORCE_SLIDER
+                std::fprintf(plog, "# cond slider=forced-%d", (int)T2K_FORCE_SLIDER);
+#else
+                std::fprintf(plog, "# cond slider=os");
+#endif
+                std::fprintf(plog, " aa=%s/%s wide=%s/%s target=%dx%d det=%s level=%d linfree=%u KB\n",
+                             g_perfAaAsk ? "ask2x1" : "askoff", g_perfAaReal ? "2x1" : "off",
+                             g_perfWideAsk ? "ask-on" : "ask-off", g_perfWideReal ? "on" : "off",
+                             g_perfRtW, g_perfRtH,
+                             g_perfDetail == ts::PICKUP_DETAIL_FULL ? "Full" : "Auto",
+                             g_perfLevel, (unsigned)linearSpaceFree());
+                std::fflush(plog);
+            }
         }
-        char line[256];
+        char line[352];
         std::snprintf(line, sizeof(line),
-            "[perf %3d] det=%-4s exp=%-3s seg=%5d  cpu=%.2f (build %.2f + issue %.2f, max %.1f)  gpu_wait=%.2f  frame=%.2fms  ~%.1ffps\n",
+            "[perf %3d] det=%-4s exp=%-3s seg=%5d  cpu=%.2f (build %.2f + issue %.2f, max %.1f)  gpu_wait=%.2f  frame=%.2fms  ~%.1ffps"
+            "  frame[min %.2f worst %.2f] wait[max %.2f] linfree=%uKB drop=%u\n",
             sample, g_perfDetail == ts::PICKUP_DETAIL_FULL ? "Full" : "Auto",
             g_perfSegGpu ? "gpu" : "cpu", g_perfSegs,
             cpuSum / n, buildSum / n, issueSum / n, cpuMax, waitSum / n, totSum / n,
-            totSum > 0 ? 1000.0f * n / totSum : 0.0f);
+            totSum > 0 ? 1000.0f * n / totSum : 0.0f,
+            totMin, totMax, waitMax,
+            linMin == 0xFFFFFFFFu ? 0u : linMin / 1024u, dropSum);
         std::fputs(line, stderr);                                    // Mandarine log
         if (plog) std::fputs(line, plog);
         char sub[576];
@@ -225,6 +328,7 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
         gXfSum=gLtSum=gTxSum=gFlSum=0; gXfMax=gLtMax=gTxMax=gFlMax=0;
         fxBonSum = fxStarSum = fxMidSum = fxRestSum = fxStarMax = 0;
         fxPauSum = fxPopSum = fxScoSum = fxVecSum = 0; gwSum = gwMax = 0; segSum = 0; segMax = 0; gMax=txMax=eMax=lMax=fMax=ptMax=0; genSum=expSum=0;
+        totMin = totMax = waitMax = 0; linMin = 0xFFFFFFFFu; dropSum = 0;
     }
 }
 

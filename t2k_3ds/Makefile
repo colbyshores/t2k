@@ -145,7 +145,50 @@ PATHMAP   := -ffile-prefix-map=$(REPO_ROOT)=/build
 #     requires the OS/API pair (__3DS__ / PLATFORM_3DS) and the CPU pair
 #     (ARM / PLATFORM_ARM) stay independent, so this is reserved headroom for
 #     CPU-gated code, not an oversight. Do not "tidy" it away.
-DEFINES := -D__3DS__ -DARM -DPLATFORM_3DS -DPLATFORM_ARM -DRENDERER_C3D
+# ---- PROFILING HARNESS -- MEASUREMENT INSTRUMENTS, NEVER SHIPPED ----------
+# Restored 2026-12-29 from the release cleanup (4fc4adfd), which deleted these
+# along with the five ablation instruments. The ablations STAY deleted on
+# purpose: each one produced a deliberately WRONG picture, and a renderer that a
+# mistaken -D turns into a broken one is not worth carrying. None of these do --
+# every one selects between two pictures the game already draws correctly, and a
+# build that passes NOTHING is exactly the release behaviour, with no dead code
+# reached and no gfx call added.
+#
+#   make T2K_BENCH_LEVEL=20 T2K_BENCH_SECS=600 T2K_BENCH_OG=0
+#   make T2K_FORCE_SLIDER=0 T2K_FORCE_AA=0 T2K_FORCE_WIDE=1
+#
+# BAKED INTO THE BUILD, the way the Perfect Dark port bakes PD_AUTOQUIT: during a
+# netload run the SD is served READ-ONLY over the stub's HTTP :8080 and ftpd is
+# not running, so the arm cannot come from t2k_config.json -- and baking it makes
+# every capture attributable to one artifact. The arm itself lives in
+# src/platform_3ds/main_3ds.cpp and MUST stay BELOW saveConfig so nothing here
+# can ever be written back to the player's own t2k_config.json.
+#   T2K_BENCH_LEVEL  pin the attract demo to this level (-1 = unpinned = shipping)
+#   T2K_BENCH_SECS   how long the run lasts before it self-quits and chain-loads
+#                    back to netload_stub so ftpd/HTTP come back for the pull
+#   T2K_BENCH_OG     1 = apply the OG-profile clock/L2 squeeze, 0 = New clocks
+#   T2K_FORCE_SLIDER 0..100: pin the REPORTED 3D slider (0 = down, 100 = up) so a
+#                    capture matrix sweeps mono/stereo unattended. Every raw
+#                    osGet3DSliderState() read in the C3D renderer goes through
+#                    c3d/01_constants.inc sliderState() for exactly this reason.
+#   T2K_FORCE_AA     0 = force the plain 1x1 top target; 1 or undefined = the
+#                    shipped 2x1 supersample with its 1x1 VRAM fallback
+#   T2K_FORCE_WIDE   nonzero = ask for 800px wide mode (the renderer still gates
+#                    it on the real slider); 0/undefined = the shipped pair
+# The FORCE_* trio is passed through $(if ...) so an unset variable adds NOTHING
+# to the command line: an empty `-DT2K_FORCE_AA=` would DEFINE the macro (to
+# nothing), which turns `#if defined(T2K_FORCE_AA)` ON -- the exact opposite of
+# off. A literal 0 is a non-empty string to make, so `T2K_FORCE_AA=0` does reach
+# the compiler, which is what makes the off arm measurable.
+T2K_BENCH_OG ?= 1
+T2K_BENCH_LEVEL ?= -1
+T2K_BENCH_SECS  ?= 600
+
+DEFINES := -D__3DS__ -DARM -DPLATFORM_3DS -DPLATFORM_ARM -DRENDERER_C3D \
+	-DT2K_BENCH_OG=$(T2K_BENCH_OG) -DT2K_BENCH_LEVEL=$(T2K_BENCH_LEVEL) -DT2K_BENCH_SECS=$(T2K_BENCH_SECS) \
+	$(if $(T2K_FORCE_SLIDER),-DT2K_FORCE_SLIDER=$(T2K_FORCE_SLIDER),) \
+	$(if $(T2K_FORCE_AA),-DT2K_FORCE_AA=$(T2K_FORCE_AA),) \
+	$(if $(T2K_FORCE_WIDE),-DT2K_FORCE_WIDE=$(T2K_FORCE_WIDE),)
 ifneq ($(HAVE_UPDATER),)
 # The self-updater's live gate: only with BOTH portlibs installed. AFTER the
 # DEFINES := above -- an += placed before it is overwritten (MDK measured that

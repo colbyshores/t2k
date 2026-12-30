@@ -46,7 +46,7 @@ void build_GameOver(RendererC3D* r, ts::GameEngine& engine, int p) {
     auto quad = [&](float x0, float y0, float x1, float y1,
                     float x2, float y2, float x3, float y3,
                     float cr, float cg, float cb, float ca) {
-        if (r->goQuads[p] >= capQuads) return;            // drop, never grow
+        if (r->goQuads[p] >= capQuads) { perfDrop(); return; }   // drop, never grow
         const float xs[4] = { x0, x1, x2, x3 };
         const float ys[4] = { y0, y1, y2, y3 };
         for (int k = 0; k < 4; ++k) {
@@ -207,7 +207,7 @@ void build_InfosIcons(RendererC3D* r, ts::GameEngine& engine, int p) {
     // took to get here -- a fade applied at the call sites would miss one.
     const float iconKeep = 1.0f - ts::gameoverWebT(ts::gameoverRamp(engine));
     auto emitTriUniform = [&](glm::vec2 pt0, glm::vec2 pt1, glm::vec2 pt2, const float col[4]) {
-        if (vtop + 3 > INFOICON_MAX_VERTS) return;
+        if (vtop + 3 > INFOICON_MAX_VERTS) { perfDrop(); return; }
         const glm::vec2 pts[3] = { pt0, pt1, pt2 };
         for (int k = 0; k < 3; ++k) { C3DVertex& v = r->infoIconVbo[p][vtop++];
             v.pos[0] = pts[k].x; v.pos[1] = pts[k].y; v.pos[2] = 0.0f;
@@ -218,7 +218,7 @@ void build_InfosIcons(RendererC3D* r, ts::GameEngine& engine, int p) {
     // Per-vertex-distinct-color triangle (warp icons: each corner has its own color).
     auto emitTriVarying = [&](glm::vec2 pt0, glm::vec2 pt1, glm::vec2 pt2,
                               const float c0[4], const float c1[4], const float c2[4]) {
-        if (vtop + 3 > INFOICON_MAX_VERTS) return;
+        if (vtop + 3 > INFOICON_MAX_VERTS) { perfDrop(); return; }
         const glm::vec2 pts[3] = { pt0, pt1, pt2 };
         const float* cols[3] = { c0, c1, c2 };
         for (int k = 0; k < 3; ++k) { C3DVertex& v = r->infoIconVbo[p][vtop++];
@@ -237,6 +237,7 @@ void build_InfosIcons(RendererC3D* r, ts::GameEngine& engine, int p) {
         glm::vec2 off(perp.x * halfPx / sxp, perp.y * halfPx / syp);
         emitTriUniform(a + off, a - off, b - off, col);
         if (vtop + 3 <= INFOICON_MAX_VERTS) emitTriUniform(a + off, b - off, b + off, col);
+        else perfDrop();
     };
     const float HALFPX_DEFAULT = 0.5f;   // GL default glLineWidth(1) -> half-width 0.5px
 
@@ -363,7 +364,11 @@ void build_Bonus(RendererC3D* r, ts::GameEngine& engine, int p) {
             float cg = (ts::fastSin((t - b.z * 24) * PIf * 0.00038f) * 0.2f + 0.4f) * (v2 + 1);
             float cb = (ts::fastSin((t - b.z * 21) * PIf * 0.00042f) * 0.2f + 0.4f) * (v2 + 1);
 
-            if (vtop + 6 > BONUS_MAX_VERTS) break;   // capacity guard (drop overflow)
+            if (vtop + 6 > BONUS_MAX_VERTS) { perfDrop(); break; }   // capacity guard (drop overflow)
+            // Counted HERE and not at the identical guard below, which is the same
+            // overflow seen from the outer loop: the inner break always hands
+            // straight to that one, so counting both would report two drops for
+            // one lost quad.
             // Bake accum into the 4 unique corners on the CPU; the shared gridMvp
             // uniform then projects them (gridMvp * accum * corner, unchanged).
             C3D_FVec wc[4];
@@ -732,7 +737,11 @@ void build_ShatterWorld(RendererC3D* r, ts::GameEngine& engine, int p,
             for (int slot = 0; slot < SLOTS; ++slot) {
                 int room = (vertCap - base - vtop) / 4;
                 if (room > MAX_WORLD_OUT) room = MAX_WORLD_OUT;
-                if (room <= 0) break;
+                // room <= 0 means the particle buffer is already full and every
+                // slot after this one is dropped -- the seat-cap drop. (The clamp
+                // directly above is NOT a drop: it is the ordinary case whenever
+                // there is more room than the scratch array can hold.)
+                if (room <= 0) { perfDrop(); break; }
                 const int n = evalWorld(r->shatterState, slot, engine.time, ctx.beat,
                                         engine.audio_safe_mode, engine.current_level,
                                         ctx.anchorZn, engine.yes_beat_ms,
@@ -779,7 +788,7 @@ void build_ShatterWorld(RendererC3D* r, ts::GameEngine& engine, int p,
     if (goFade > 0.004f && ts::entitygeom::g_rimDotCount > 0 && r->partReady && ensureParticleVbo(r)) {
         const int rimN = ts::entitygeom::g_rimDotCount;
         for (int i = 0; i < rimN; ++i) {
-            if (base + vtop + 4 > vertCap) break;   // drop-not-grow
+            if (base + vtop + 4 > vertCap) { perfDrop(); break; }   // drop-not-grow
             const ts::entitygeom::RimDot& d = ts::entitygeom::g_rimDots[i];
             const float rw = d.radius;
             const float qx[4] = { d.x-rw, d.x+rw, d.x+rw, d.x-rw };

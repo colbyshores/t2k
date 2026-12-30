@@ -126,6 +126,8 @@ void ts_render_pause_frame(TsRenderer rr, ts::GameEngine& engine) {
 void ts_render_title_begin(TsRenderer rr, ts::GameEngine& engine) {
     RendererC3D* r = as_c3d(rr);
     if (!r || !r->ready) return;
+    displayModeUpdate(r);   // before FrameBegin -- see the note in ts_render_frame
+    if (!r->target) return; // no top target -- see the same guard in ts_render_frame
 
     // Keep the UI path's background prefetch pump: the title screen is where a
     // player sits while the level textures warm, and it MUST run before
@@ -984,6 +986,15 @@ static void drawBottomOverlay(RendererC3D* r) {
 void ts_render_ui_begin(TsRenderer rr) {
     RendererC3D* r = as_c3d(rr);
     if (!r || !r->ready) return;
+    // Closed until this call actually opens the frame. Set at the entry, BEFORE
+    // any early return, so a begin that bails cannot leave the previous frame's
+    // "open" behind for ts_render_ui_end to act on. See RendererC3D::uiActive.
+    r->uiActive = false;
+    // The menu is a frame-owning path too, so it decides the display mode like
+    // the others -- and this one is what makes the 800px Mode row take effect
+    // while the player is still looking at it.
+    displayModeUpdate(r);
+    if (!r->target) return; // no top target -- see the same guard in ts_render_frame
     // Frame pipelining parity: ts_render_ui_begin/ts_render_ui_end form ONE
     // frame (the caller emits writeAfont between them — see render.h), so the
     // parity is latched ONCE, HERE, via beginFrame(p) below. CRITICAL: ui_end
@@ -1012,7 +1023,7 @@ void ts_render_ui_begin(TsRenderer rr) {
     // Everything that leaves its depth at 0 -- the menu, the level select, all
     // text -- is bit-identical in both eyes, so this is invisible except where
     // a screen asks for depth.
-    r->uiSlider = osGet3DSliderState();
+    r->uiSlider = sliderState();
     r->uiStereo = (r->targetR != nullptr) && (r->uiSlider > 0.001f);
 
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -1035,15 +1046,33 @@ void ts_render_ui_begin(TsRenderer rr) {
                    GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     ts::textc3d::beginFrame(p);
+    // The frame is open and the text batch is live: ui_end owes a flush and a
+    // C3D_FrameEnd. Everything above this line that could bail has now returned.
+    r->uiActive = true;
 }
 
 void ts_render_ui_end(TsRenderer rr) {
     RendererC3D* r = as_c3d(rr);
     if (!r || !r->ready) return;
+    if (!r->uiActive) {
+        // ts_render_ui_begin never opened a frame -- no top target, which is what
+        // a lost target rebuild leaves behind. There is no frame to flush into, no
+        // second eye to draw, and no C3D_FrameEnd to pair. Drop the per-frame UI
+        // state so nothing stale survives to the next one: uiStereo drives a
+        // C3D_FrameDrawOn(r->targetR) below and targetR may be null, and uiTubeTex
+        // is a borrowed level texture the caller re-requests every frame anyway.
+        // Text the caller emitted through writeAfont in the meantime is already
+        // harmless: it went into the textc3d batch, which is bounded (pushVert
+        // drops when full) and reset by the NEXT beginFrame.
+        r->uiStereo  = false;
+        r->uiTubeTex = nullptr;
+        return;
+    }
+    r->uiActive = false;
     // No parity recompute here — see ts_render_ui_begin's note. flush() reads
     // the g_parity latched by that call's beginFrame(p).
     const int p = (r->frame - 1) & 1;   // begin's parity
-    const float K = r->uiStereo ? r->uiSlider * WARP_IOD_UI : 0.0f;
+    const float K = r->uiStereo ? r->uiSlider * WARP_IOD_UI * r->stereoShearIodK : 0.0f;
 
     // LEFT eye, then the SAME batch again to the right with the opposite shear.
     // `keep` holds the vertices; only the matrix differs, which is the whole

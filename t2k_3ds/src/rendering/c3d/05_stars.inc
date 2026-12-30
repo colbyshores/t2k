@@ -13,6 +13,14 @@
 void ts_render_destroy(TsRenderer rr) {
     RendererC3D* r = as_c3d(rr);
     if (!r) return;
+    // Drain BEFORE anything is freed. The last frame's command list may still be
+    // in the queue, and C3D_RenderTargetDelete / linearFree would be pulling the
+    // colour buffers and vertex buffers out from under a GPU that is still
+    // reading them -- the same completion rule AGENTS.md P3 states, and the same
+    // reason a display-mode change drains first. aptShouldClose-guarded inside,
+    // so a HOME-close teardown (where the GPU belongs to the menu) does not hang
+    // waiting on a queue this thread no longer owns.
+    drainGpu();
     if (r->texPfThread) {  // stop the logger before the final diagnostic flush
         r->texPfRun = false;
         threadJoin(r->texPfThread, U64_MAX);
@@ -67,8 +75,12 @@ void ts_render_destroy(TsRenderer rr) {
     if (r->segDvlb) { shaderProgramFree(&r->segProgram); DVLB_Free(r->segDvlb); }
     if (r->riverDvlb) { shaderProgramFree(&r->riverProgram); DVLB_Free(r->riverDvlb); }
     if (r->gridDvlb) { shaderProgramFree(&r->gridProgram); DVLB_Free(r->gridDvlb); }
-    if (r->target) C3D_RenderTargetDelete(r->target);
-    if (r->targetR) C3D_RenderTargetDelete(r->targetR);
+    // The top targets, through the same helper a display-mode change uses.
+    dropTopTargets(r);
+    // Leaving in wide mode would hand the 800-column mode byte to whatever starts
+    // after us. Only wide is restored here: gfxSet3D(true) is boot state that the
+    // shipped teardown never touched, and this change does not widen that.
+    if (r->displayMode == DISPLAY_WIDE) gfxSetWide(false);
     delete r;
 }
 

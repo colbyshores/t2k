@@ -61,6 +61,18 @@ using ts::GameEngine;
 using ts::GameState;
 using namespace ts;
 
+// The 800px-mode ask, pushed into the Citro3D backend once per frame. Declared
+// HERE rather than in rendering/render.h on purpose: render.h is the seam every
+// backend implements, and the Vulkan one has no display modes -- a declaration
+// there would either force a stub into t2k_pc or put a one-backend function in a
+// header whose whole rule is "no per-backend knowledge". Defined in
+// rendering/c3d/04_setup.inc next to the mode machine it feeds.
+void ts_c3d_set_wide_mode(TsRenderer rr, bool enable);
+// The perf.log condition header: one pre-formatted line describing what this run
+// IS, handed to the renderer once at boot so the log it writes is self-
+// describing. Same 3DS-local rule and the same reason as the declaration above.
+void ts_c3d_set_perf_cond(const char* cond);
+
 // VFPU setup (R1): the 3DS VFP11 traps to support code on denormal inputs
 // unless Flush-to-Zero is set, and decay loops generate denormals by
 // construction. Set FZ (FPSCR bit 24) so tiny results flush to zero in
@@ -182,6 +194,81 @@ static ButtonMap resolveButtons(const ts::ControllerMap& c) {
 // 804MHz at the first HOME-menu return and invalidate the measurement.
 static void applyNew3dsSpeedup() {
     if (ts::platform_is_new_3ds()) osSetSpeedupEnable(true);
+}
+
+// Does this console have a parallax barrier -- i.e. real stereoscopic 3D? The
+// original 2DS (CFG_MODEL_2DS) and the New 2DS XL (CFG_MODEL_N2DSXL) have no 3D
+// slider effect at all, so the "3D Style" / "3D Depth" rows would be dead knobs
+// there and the menu omits them (menu.h's null-hook rule). The model is fixed
+// for the life of the console, so it is queried ONCE and cached: CFGU is a
+// service handle opened and closed here rather than held across the app. A CFGU
+// failure or an unrecognised model reports "no stereo" -- the conservative
+// answer, because a missing row is a cosmetic loss while a dead row is exactly
+// the trap this menu's whole design refuses.
+static bool systemHasStereo() {
+    static int cached = -1;   // -1 unknown, 0 no, 1 yes
+    if (cached >= 0) return cached == 1;
+    u8 model = 0xFF;
+    bool ok = false;
+    if (R_SUCCEEDED(cfguInit())) {
+        ok = R_SUCCEEDED(CFGU_GetSystemModel(&model));
+        cfguExit();
+    }
+    cached = (ok && model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL) ? 1 : 0;
+    return cached == 1;
+}
+
+// Can this console show one 800x240 picture on the top screen? Every model that
+// has the wide LCD path can -- the 3DS family and the New 2DS XL -- and the ONLY
+// one that cannot is the original wedge 2DS (CFG_MODEL_2DS), whose top panel is a
+// plain 400x240 with no wide scanout at all. So this is NOT systemHasStereo:
+// the New 2DS XL has no parallax barrier (no 3D Style / 3D Depth rows) but does
+// have the wide mode, and gets this row. Same one-shot CFGU probe and the same
+// conservative failure answer: no CFGU read, no row.
+//
+// The row is a capability, not a promise about the current frame -- the renderer
+// still falls back on its own if the wide target or the mode does not come up
+// (RendererC3D::wideFailed), which is a VRAM question this probe cannot see.
+static bool systemSupportsWideMode() {
+    static int cached = -1;   // -1 unknown, 0 no, 1 yes
+    if (cached >= 0) return cached == 1;
+    u8 model = 0xFF;
+    bool ok = false;
+    if (R_SUCCEEDED(cfguInit())) {
+        ok = R_SUCCEEDED(CFGU_GetSystemModel(&model));
+        cfguExit();
+    }
+    cached = (ok && model != CFG_MODEL_2DS) ? 1 : 0;
+    return cached == 1;
+}
+
+// Human name for this console, for the perf.log condition header. Same one-shot
+// CFGU rule as systemHasStereo (open, read, close; never hold the service across
+// an applet transition) and the same conservative fallback: an unreadable model
+// is reported as "unknown" rather than guessed at, because a wrong label on a
+// capture is worse than an honest blank. Every label is a string literal, so the
+// cached pointer below needs no buffer and no copy.
+static const char* systemModelName() {
+    static const char* cached = nullptr;
+    if (cached) return cached;
+    u8 model = 0xFF;
+    const char* name = "unknown";
+    if (R_SUCCEEDED(cfguInit())) {
+        if (R_SUCCEEDED(CFGU_GetSystemModel(&model))) {
+            switch (model) {
+                case CFG_MODEL_3DS:    name = "old3DS";    break;
+                case CFG_MODEL_3DSXL:  name = "old3DS-XL"; break;
+                case CFG_MODEL_N3DS:   name = "new3DS";    break;
+                case CFG_MODEL_N3DSXL: name = "new3DS-XL"; break;
+                case CFG_MODEL_2DS:    name = "2DS";       break;
+                case CFG_MODEL_N2DSXL: name = "new2DS-XL"; break;
+                default: break;
+            }
+        }
+        cfguExit();
+    }
+    cached = name;
+    return cached;
 }
 
 // Bottom-screen backlight, one command per call with a TRANSIENT gsp::Lcd
@@ -328,6 +415,133 @@ int main(int argc, char** argv) {
     static GameConfig config = loadConfig(CONFIG_DIR_3DS);
 
     saveConfig(config, CONFIG_DIR_3DS);   // first boot: materialize the template
+                                          // (the ONE direct save: it runs before
+                                          // playerBase exists and before any arm)
+
+    // ---- THE PLAYER'S CONFIG, SNAPSHOTTED BEFORE ANY ARM TOUCHES IT ------
+    // Everything below this line may overwrite fields of `config` with
+    // COMPILE-TIME harness values. `config` is also the object every later
+    // saveConfig writes back to the card -- menu closes, frontier advances,
+    // high-score rows, the pause panel, the quit path -- so without this
+    // snapshot a single profiling run would persist its own arms into the
+    // player's t2k_config.json the first time they closed the menu, which is
+    // exactly the bug the "below saveConfig" positioning above was written to
+    // prevent. Positioning alone was not enough: the boot save is one save, and
+    // there are ten more.
+    //
+    // static for the same reason `config` is: GameConfig is not a small struct.
+    static const GameConfig playerBase = config;
+
+    // THE ONLY LEGITIMATE WAY THIS FILE SAVES. Copy the live config, put the
+    // player's own values back for every field a build flag may have injected,
+    // then write. Fields are restored under the SAME #if that injects them, so a
+    // shipping build restores nothing -- which is what preserves the deliberate
+    // `config.bench_level = -1` cleanup below: a shipping save is ALLOWED (and
+    // meant) to write -1 over a stale arm left on the card by an old bench
+    // build. Protecting the bench fields there would protect the very value the
+    // cleanup exists to erase.
+    // No capture: playerBase has static storage duration, so the lambda names it
+    // directly (capturing it is what -Wunused-lambda-capture would call noise, and
+    // GCC says so).
+    auto savePlayerConfig = [](const GameConfig& live) {
+        GameConfig out = live;
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+        out.bench_level = playerBase.bench_level;
+        out.bench_secs  = playerBase.bench_secs;
+        out.perf_log    = playerBase.perf_log;
+        out.og_profile  = playerBase.og_profile;
+        out.seg_expand  = playerBase.seg_expand;
+#endif
+#if defined(T2K_FORCE_WIDE)
+        out.wide_800    = playerBase.wide_800;
+#endif
+        saveConfig(out, CONFIG_DIR_3DS);
+    };
+
+    // ---- BENCH ARM, BAKED INTO THE BUILD --------------------------------
+    // Compile-time, exactly like the Perfect Dark port's PD_AUTOQUIT: the
+    // autonomous loop has no writable channel to the SD (netload_stub serves
+    // the card over HTTP :8080 READ-ONLY, and ftpd is not running during a
+    // netload run), so the arm cannot come from t2k_config.json. It comes from
+    // the build, which also means the artifact carries its own configuration
+    // and a capture can always be attributed to one.
+    //
+    // IT MUST STAY BELOW saveConfig, AND THAT IS THE WHOLE POINT OF ITS
+    // POSITION. Every field it writes -- bench_level, bench_secs, perf_log,
+    // og_profile, wide_800 -- is a PERSISTED key (save_load.cpp). Armed above
+    // the save, a single bench run would bake `bench_level: 20` into the
+    // player's own t2k_config.json, and the ORDINARY t2k.3dsx would thereafter
+    // boot pinned to level 20 and self-quit after ten minutes, on a card nobody
+    // would think to suspect. Below the save the arm lives only in this
+    // process's RAM and the boot template save is clean.
+    //
+    // Position alone is NOT the whole defence, though: `config` is saved again
+    // from ten later places (menu close, frontier, high scores, quit), and every
+    // one of them would write the arms out. Those all go through
+    // savePlayerConfig above, which strips them back to the player's own values.
+    // Keep both: the position keeps the template clean, the helper keeps the
+    // rest of the run clean.
+    //
+    // NB the telemetry channel is the SD + that HTTP server, NOT
+    // `3dslink -s` / link3dsConnectToHost: per port-docs and PD's
+    // net3ds_log.h, that socket only exists while 3dslink launched us, so it
+    // DIES AT THE hb:ldr CHAIN-LOAD THAT ENDS EVERY AUTONOMOUS LOOP -- and it
+    // is a blocking TCP write on the calling thread.
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+    config.bench_level = T2K_BENCH_LEVEL;
+    config.bench_secs  = T2K_BENCH_SECS;
+    config.perf_log    = true;     // the instrument
+    config.og_profile  = (T2K_BENCH_OG != 0);   // sweepable: OG vs New clocks
+    config.seg_expand  = ts::SEG_EXPAND_AUTO;
+#else
+    // A SHIPPING BUILD IGNORES A STALE ARM LEFT ON THE CARD.
+    //
+    // The bench arm above (and savePlayerConfig keeping it out of the card)
+    // stops a bench BUILD from writing bench_level into the player's config. It
+    // does NOT clean up a card that was already written to by a build from before
+    // that fix -- and one was: on 2026-09-07 a card came back carrying
+    // bench_level 20 / perf_log true / og_profile true, which had been sitting
+    // there through every later run.
+    //
+    // That used to be dangerous in a way the compiler could not see: benchQuitMs
+    // read config.bench_level, NOT the compile-time flag, so an ORDINARY build --
+    // a CIA install included -- inherited the arm and QUIT ITSELF mid-game after
+    // bench_secs, on a card nobody would think to suspect, with no on-screen sign
+    // of why. The CIA cannot rescue it either: it seeds its config template
+    // MISSING-ONLY, by design, because those are the player's own settings.
+    // That hole is now closed at the root -- the self-quit and chain-load are
+    // compiled out of a shipping build altogether (see selfQuit below), so a
+    // stale card can no longer make a shipping game quit or chain-load.
+    //
+    // Clearing bench_level anyway is still right, because the value is inert
+    // garbage that would otherwise sit on the card forever and mislead the next
+    // reader -- and because a bench build made later inherits the card, not the
+    // build it was compiled with. Only bench_level is cleared: it is purely a
+    // harness arm and has no manual use. perf_log and og_profile are DOCUMENTED
+    // debugging knobs a player or tester may set deliberately, and clearing those
+    // would remove a capability to fix a problem they are not part of.
+    config.bench_level = -1;
+#endif
+
+    // ---- FORCED-CONDITION ARMS ------------------------------------------
+    // The other three axes of a capture matrix, same compile-time rule and the
+    // same reason: they pin a condition the harness cannot reach from the SD
+    // during a netload run. None of them is a shipping feature -- see the
+    // Makefile's profiling block for what each one means.
+    //
+    // T2K_FORCE_WIDE lands here because wide_800 IS a config field, and the
+    // per-frame push below reads config.wide_800 (re-gated on the console
+    // model), so writing the in-RAM config is the whole job. The renderer still
+    // gates the mode on the REAL 3D slider, which is why T2K_FORCE_SLIDER is a
+    // separate, renderer-side arm.
+    //
+    // T2K_FORCE_AA is deliberately NOT here: hardware AA is not a config field
+    // at all (the engine already picks the best mode that fits VRAM), so the
+    // renderer reads the flag itself in ts_render_create -- see
+    // rendering/c3d/04_setup.inc. Nothing in main_3ds.cpp needs to know it.
+#if defined(T2K_FORCE_WIDE)
+    config.wide_800 = (T2K_FORCE_WIDE != 0);
+#endif
 
     // OG-PROFILE TEST KNOB, applied before anything reads the clock or claims
     // memory. This is why the speedup block below sits AFTER the config load
@@ -342,6 +556,38 @@ int main(int argc, char** argv) {
     applyNew3dsSpeedup();
     static aptHookCookie s_speedupCookie;
     aptHook(&s_speedupCookie, aptSpeedupHook, nullptr);
+
+    // ---- PERF CONDITION HEADER ------------------------------------------
+    // Hand the renderer the half of "what condition is this capture" that only
+    // the platform can see: the console, the clocks it is actually running at,
+    // and the bench arm. The renderer prints it once when it opens perf.log,
+    // alongside its own half (AA asked vs actual, wide asked vs actual, target
+    // size, the forced slider) -- a pulled log then describes itself, and an A/B
+    // cannot quietly compare two different machines or two different arms.
+    // Built once, unconditionally: it costs one snprintf at boot, and perf.log
+    // may be turned on later by a config edit without a rebuild.
+    {
+#ifdef T2K_FORCE_AA
+        const char* aaArm = (T2K_FORCE_AA != 0) ? "on" : "off";
+#else
+        const char* aaArm = "default";
+#endif
+#ifdef T2K_FORCE_WIDE
+        const char* wideArm = (T2K_FORCE_WIDE != 0) ? "on" : "off";
+#else
+        const char* wideArm = "default";
+#endif
+        char cond[224];
+        std::snprintf(cond, sizeof(cond),
+                      "model=%s clock=%s og=%d bench=%d/%ds perf_log=%d aa=%s wide=%s",
+                      systemModelName(),
+                      ts::og_profile_active() ? "268MHz-L2off"
+                                : (ts::platform_is_new_3ds() ? "804MHz-L2on" : "268MHz"),
+                      ts::og_profile_active() ? 1 : 0,
+                      config.bench_level, config.bench_secs, config.perf_log ? 1 : 0,
+                      aaArm, wideArm);
+        ts_c3d_set_perf_cond(cond);
+    }
 
     // Level geometry: levels.json on the SD card is what the game plays --
     // seeded from the build-embedded copy on first boot so there is something
@@ -464,6 +710,14 @@ int main(int argc, char** argv) {
         h.setMusicPaused = [](bool p) { ts::modmusic::music_set_paused(p); };
         h.setSfxVolume   = [](float v) { ts::sfx3ds::set_volume(v); };
         h.rebindable     = true;
+        // The "3D Style" / "3D Depth" rows appear only on a console with a
+        // parallax barrier (see systemHasStereo). A 2DS / New 2DS XL gets no
+        // stereo rows at all rather than dead ones.
+        h.hasStereo      = []() { return systemHasStereo(); };
+        // The "800px Mode" row appears on every model except the original 2DS
+        // (see systemSupportsWideMode) -- including the New 2DS XL, which gets no
+        // stereo rows but does have the wide panel.
+        h.hasWideMode    = []() { return systemSupportsWideMode(); };
         // The updater's one line at the bottom of the menu (DISPLAY ONLY --
         // its Y-to-accept control is bound on the platform side, in the menu
         // block below, where it cannot collide with the gameplay zapper).
@@ -584,6 +838,37 @@ int main(int argc, char** argv) {
 
     int  frameCount       = 0;
     int  lastMusicLevel   = -1;    // drives level-synced album playback
+    // ---- UNATTENDED-LOOP CHAIN-LOAD -------------------------------------
+    // A self-quitting harness must CHAIN-LOAD, not just exit (port-docs
+    // 30-architecture/patterns/a-self-quitting-harness-must-chainload-not-just-
+    // exit). `3dslink` REPLACES the running app, so netloading a build stops
+    // ftpd -- and the only way to get FTP back for the log pull is to hand the
+    // next homebrew slot back to netload_stub. exit() alone returns to the
+    // Homebrew MENU, where nothing is listening, and the loop dies silently:
+    // the run looks perfect and the NEXT iteration simply never starts.
+    //
+    // Mechanism lifted from the Perfect Dark port (port/src/sys_3ds.c
+    // plat3dsChainloadStub): ask Luma's hb:ldr to make netload_stub the next
+    // title. NB the path is SDMC-RELATIVE with no "sdmc:" prefix -- hb:ldr
+    // rejects the prefixed form.
+    //
+    // DERIVED FROM "DID WE SELF-QUIT", NOT FROM bench_level, which is the
+    // vault note's actual lesson: it was written because a SECOND harness was
+    // added later, reused the same exit, and did not set the first harness's
+    // flag -- so the chain-load compiled out and the loop was dead. Any future
+    // self-quitting path sets this bool and inherits the behaviour.
+    //
+    // IT IS A BENCHMARK-BUILD FEATURE ONLY, and that is not a tidiness point.
+    // The old version armed a 30-minute backstop on `config.perf_log`, which is
+    // a DOCUMENTED debugging knob a player or tester may set deliberately -- so
+    // an ordinary CIA with perf_log on the card quit itself after half an hour
+    // and tried to hand the console to netload_stub, a program it does not have.
+    // Self-quitting and chain-loading are now compiled out entirely unless this
+    // is a bench build: a shipping binary cannot reach either, whatever the card
+    // says. perf_log still logs, and the normal exit path is the only exit.
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+    bool selfQuit = false;
+#endif
     ts::LevelSelect levelSelect;
     ts::HighScores  highScores;
     ts::attract::State attract;
@@ -726,7 +1011,35 @@ int main(int argc, char** argv) {
         prevMenu  = menuUp;
     };
 
+    // BENCH SCAFFOLDING -- self-exit, then chain-load back to netload_stub.
+    // 3dslink REPLACES the running app, so netloading a build stops ftpd; the
+    // only way to get FTP back for the log pull is to hand the next homebrew
+    // slot back to the stub, and that needs the app to quit first.
+    //
+    // COMPILED OUT IN A SHIPPING BUILD, together with selfQuit and the chain-load
+    // at `quit:`. Nothing here may arm on a persisted config value in a build
+    // that ships: perf_log and og_profile are documented knobs a player can set,
+    // and a game that quits itself after 30 minutes to hand the console to a
+    // homebrew loader the player has never heard of is a defect, not a harness.
+    //
+    // WITHIN a bench build there are still TWO ARMING CONDITIONS, and the second
+    // one is a SAFETY NET paid for the hard way. bench_level arms the real thing
+    // for its configured duration. But on 2026-09-07 a build was netloaded BEFORE
+    // bench_level had been written to the card: nothing armed, the app ran
+    // forever, and it took ftpd AND netload_stub down with it -- the console was
+    // unreachable by every channel and needed hands. perf_log is a profiling flag
+    // that is never on in a shipped run, so arming a long backstop on it means any
+    // build that can be profiled can also always come home. It is deliberately far
+    // longer than any deliberate bench run so it never truncates one.
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+    const int benchQuitMs = (config.bench_level >= 0)
+                          ? config.bench_secs * 1000
+                          : (config.perf_log ? 30 * 60 * 1000 : 0);
+#endif
     while (aptMainLoop()) {
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+        if (benchQuitMs && (now_ms() - startMs) > benchQuitMs) { selfQuit = true; break; }
+#endif
         hidScanInput();
         u32 kDown = hidKeysDown();
         u32 kHeld = hidKeysHeld();
@@ -813,6 +1126,27 @@ int main(int argc, char** argv) {
         engine.audio_safe_mode = config.photosensitive_safe;
         engine.web_color_cycle = config.web_color_cycle;
         engine.web_cycle_k     = config.web_cycle_pct * 0.01f;
+        // Stereo style/depth re-synced every frame too, so a change made in the
+        // options menu is live the moment the world redraws. The clamp mirrors
+        // config_apply.cpp EXACTLY (out-of-range style -> Deep, depth clamped
+        // 0..STEREO_DEPTH_MAX) so there is one canonical invalid-style behaviour
+        // no matter which path wrote config; config_apply does the boot/menu copy.
+        engine.stereo_style    = (config.stereo_style >= 0 && config.stereo_style < ts::STEREO_STYLE_COUNT)
+                               ? config.stereo_style : ts::STEREO_STYLE_DEEP;
+        engine.stereo_depth    = config.stereo_depth < 0 ? 0
+                               : (config.stereo_depth > ts::STEREO_DEPTH_MAX ? ts::STEREO_DEPTH_MAX
+                                                                             : config.stereo_depth);
+        // 800px wide top-screen mode, re-gated on the console model EVERY frame
+        // here rather than only in config_apply, so a hand-edited config cannot
+        // ask for wide on a console that has no wide panel (and the boot copy in
+        // config_apply is not the only writer). The renderer combines this with
+        // the RAW hardware 3D slider -- wide is taken only while the slider is
+        // down -- and this is the one place that knows both the config and the
+        // hardware, so the renderer never has to. Pushed before any render call
+        // this iteration (the menu block below `continue`s past the gameplay
+        // renders, and the Options screen draws through ts_render_ui_begin).
+        engine.wide_800 = config.wide_800 && systemSupportsWideMode();
+        ts_c3d_set_wide_mode(renderer, engine.wide_800);
         // ---- Level-asset readiness (engine.h level_assets_ready) -----------
         // The procedural textures are generated on device by the prefetch
         // worker, so entering a level it has not reached yet would slide the
@@ -935,7 +1269,7 @@ int main(int argc, char** argv) {
                     // mid-glide. Same re-ask lives in main.cpp's completeFade.
                     engine.level_assets_ready =
                         ts_render_level_ready(renderer, engine.current_level);
-                    saveConfig(config, CONFIG_DIR_3DS);
+                    savePlayerConfig(config);
                     break;
                 case ts::FADE_LEVEL_CANCEL:
                     ts_ui_tube_texture(renderer, -1);
@@ -965,7 +1299,7 @@ int main(int argc, char** argv) {
                     break;
                 case ts::FADE_MENU_QUIT_TO_MENU:
                     engine.state = GameState::MENU;
-                    saveConfig(config, CONFIG_DIR_3DS);
+                    savePlayerConfig(config);
                     menu.openBoot();
                     break;
                 default:
@@ -995,7 +1329,7 @@ int main(int argc, char** argv) {
             panelLastMs = wallMs;
 
             panel.update(pi);
-            if (panel.consumeCloseEdge()) saveConfig(config, CONFIG_DIR_3DS);
+            if (panel.consumeCloseEdge()) savePlayerConfig(config);
             switch (panel.consumeBacklightRequest()) {
             case TouchPanel::BL_ON:
                 // Deferred one frame: the first cleared-black bottom frame must
@@ -1046,7 +1380,8 @@ int main(int argc, char** argv) {
                 // level's textures are ready (level_assets_ready), so a slow
                 // OG generation never eats the demo's play time.
                 attract.savedLevel = engine.current_level;
-                attract.lastLevel = ts::attract::pickLevel(attract.lastLevel);
+                attract.lastLevel = ts::attract::pickLevel(attract.lastLevel,
+                                                            config.bench_level);
                 // The updater is already down here (the gate above guarantees
                 // State::Unavailable), so this demo cannot cancel a check or a
                 // download. The level-select START path still releases it when
@@ -1173,7 +1508,7 @@ int main(int argc, char** argv) {
             }
             int act = menu.update(mi);
             if (menu.controlsChanged()) { BTN = resolveButtons(config.controls); menu.clearControlsChanged(); }
-            if (menu.saveRequested()) { saveConfig(config, CONFIG_DIR_3DS); menu.clearSave(); }
+            if (menu.saveRequested()) { savePlayerConfig(config); menu.clearSave(); }
             switch (act) {
             case MENU_START_GAME:
                 // Start Game now opens the level select rather than dropping
@@ -1181,7 +1516,7 @@ int main(int argc, char** argv) {
                 engine.state = GameState::LEVEL_SELECT;
                 levelSelect.open(config);
                 lastSelMs = -1;
-                menu.close(); saveConfig(config, CONFIG_DIR_3DS);
+                menu.close(); savePlayerConfig(config);
                 break;
             case MENU_SHOW_HIGHSCORES:
                 // View-only leaderboard: score -1 opens straight on the TABLE
@@ -1201,7 +1536,7 @@ int main(int argc, char** argv) {
                 menu.close();
                 ts::modmusic::music_set_paused(!config.mod_music);
                 game_reset_clock(engine, wallMs);
-                saveConfig(config, CONFIG_DIR_3DS);
+                savePlayerConfig(config);
                 break;
             case MENU_QUIT_TO_MENU:
                 // Leaving GAMEPLAY for good: game_advance will not run
@@ -1446,7 +1781,7 @@ int main(int argc, char** argv) {
                 // never post a score or reach the initials screen.
                 if (engine.demo_mode) break;
                 if (anyButtonDown(kDown) && !ts::screenFade().fadingOut()) {
-                    saveConfig(config, CONFIG_DIR_3DS);   // persist the frontier
+                    savePlayerConfig(config);   // persist the frontier
                     ts::screenFade().fadeOut(ts::FADE_GAMEOVER_DONE);
                 }
                 break;
@@ -1576,7 +1911,7 @@ int main(int argc, char** argv) {
             lastSelMs = wallMs;
             if (highScores.update(config, hi, dt) == ts::HighScores::DONE &&
                 !ts::screenFade().fadingOut()) {
-                if (!hsHarness) saveConfig(config, CONFIG_DIR_3DS);   // persist the new row
+                if (!hsHarness) savePlayerConfig(config);   // persist the new row
                 ts::screenFade().fadeOut(ts::FADE_HIGHSCORES_DONE);
             }
             break;
@@ -1590,7 +1925,7 @@ int main(int argc, char** argv) {
             if (!endingUnlockFired) {
                 endingUnlockFired = true;
                 if (ts::unlockArcade(config)) {
-                    saveConfig(config, CONFIG_DIR_3DS);
+                    savePlayerConfig(config);
                     ts::modmusic::music_set_mods_unlocked(true);
                     menu.rebuild();
                 }
@@ -1697,7 +2032,26 @@ int main(int argc, char** argv) {
     }
 
 quit:
-    saveConfig(config, CONFIG_DIR_3DS);
+#if defined(T2K_BENCH_LEVEL) && (T2K_BENCH_LEVEL >= 0)
+    // Register the chain-load BEFORE tearing anything down: it is one IPC call
+    // and it must survive whatever the shutdown path does. Bench builds only --
+    // see selfQuit above. A shipping build falls straight through to the normal
+    // teardown and returns to whatever launched it.
+    if (selfQuit) {
+        const char* stub = "/3ds/netload_stub.3dsx";   // sdmc-relative, no prefix
+        Handle hbldr;
+        if (R_SUCCEEDED(svcConnectToPort(&hbldr, "hb:ldr"))) {
+            const u32 len = (u32)std::strlen(stub) + 1;
+            u32* cmdbuf = getThreadCommandBuffer();
+            cmdbuf[0] = IPC_MakeHeader(2, 0, 2);
+            cmdbuf[1] = IPC_Desc_StaticBuffer(len, 0);
+            cmdbuf[2] = (u32)stub;
+            svcSendSyncRequest(hbldr);
+            svcCloseHandle(hbldr);
+        }
+    }
+#endif
+    savePlayerConfig(config);
     ts::updater3ds::shutdownNow();   // join the updater's worker before the services it used go away
     ts::audiofx::analysis_shutdown();   // join before the producer goes away
     if (ndspOk) ts::sfx3ds::shutdown();

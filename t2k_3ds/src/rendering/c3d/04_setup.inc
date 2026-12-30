@@ -624,7 +624,240 @@ void buildView(RendererC3D* r, ts::GameEngine& engine, C3D_Mtx* view,
     // it already rides in world_trans.z. See renderer.cpp.
 }
 
+// ===========================================================================
+// THE TOP SCREEN'S DISPLAY MODE -- 400x240 per eye, or one 800x240 picture
+// ("800px mode", GameConfig::wide_800) while the hardware 3D slider is down.
+//
+// WHY THE MODE CAN ONLY BE CHANGED HERE. libctru keeps the top screen's mode in
+// one variable (gfxTopMode) and reads it when a FINISHED frame is swapped in, so
+// (a) gfxSetWide and gfxSet3D overwrite each other and only the one that applies
+// may be called, and (b) changing it with the GPU queue still running shows the
+// last 400-column picture as 800. Every transition therefore runs OUTSIDE any
+// C3D_FrameBegin/End bracket, after the queue has drained -- and
+// C3D_RenderTargetDelete panics outright inside a frame.
+//
+// WHY ONLY THE WIDE BOUNDARY DOES ANYTHING. main_3ds.cpp sets gfxSet3D(true)
+// once at boot and nothing else ever touched the mode byte, so the shipped mode
+// IS MODE_3D forever and the slider alone decides whether the right eye is drawn
+// (mono and stereo share the 400x240 pair). So MONO and STEREO are one state
+// here, the wanted mode with the option off always equals the initial one, and
+// an option that is off -- or a console that cannot do wide -- makes NO gfx call
+// and NO target change at all: today's path, untouched.
+// ===========================================================================
+
+// The display-transfer flags for a top-screen target: RGBA8 in, RGB8 out, no
+// flip, and the given box-downscale (the hardware AA). Shared by every target
+// builder so a rebuilt target can never drift from the one ts_render_create made.
+u32 topTransferFlags(u32 scale) {
+    return GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+           GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+           GX_TRANSFER_SCALING(scale);
+}
+
+// The two hardware-AA settings the top screen can be built with, as the display
+// transfer's box-downscale. 2x1 (SCALE_X) doubles the fb-WIDTH -- the 240 /
+// logical-vertical axis -- for half the fill of 2x2, which quadruples it and eats
+// ~3 MB of VRAM alongside the glow targets; that is the shipped choice. "off" is
+// the plain 1:1 target. Projection and every NDC billboard stay at TOP_W/TOP_H
+// either way: the larger viewport rasterizes the same NDC over 2x samples, which
+// IS the supersample.
+struct AaMode { int hMul; int wMul; u32 scale; const char* name; };
+constexpr AaMode AA_MODE_2X  = { 2, 1, GX_TRANSFER_SCALE_X,  "2x1" };
+constexpr AaMode AA_MODE_OFF = { 1, 1, GX_TRANSFER_SCALE_NO, "off" };
+
+// The AA this build asks for, from RendererC3D::aaAsk -- which ts_render_create
+// sets once from T2K_FORCE_AA and nothing ever writes again. Every target builder
+// re-derives from THIS rather than from the last mode that happened to fit VRAM,
+// so a wide target that had to drop to 1x does not silently cost the player their
+// supersample on the way back to the stereo pair.
+const AaMode& wantedAa(const RendererC3D* r) { return r->aaAsk ? AA_MODE_2X : AA_MODE_OFF; }
+
+// Record the AA mode a target was actually built with -- what IS on screen, which
+// is not always what was asked for. Reported in the perf condition header and
+// used by the viewport (rtW/rtH are set from it by the same builder).
+void rememberAa(RendererC3D* r, const AaMode& m) {
+    r->aaHMul  = m.hMul;
+    r->aaWMul  = m.wMul;
+    r->aaScale = m.scale;
+}
+
+// Put the two eyes' 400x240 pair back at the asked AA, falling back to the plain
+// 1x1 target if the supersample will not fit VRAM -- the boot rule, unchanged,
+// now shared with every later rebuild. Never inside a Citro3D frame. A missing
+// RIGHT target is not a failure: the frame's own stereo gate is
+// `targetR != nullptr`, so the pair degrades to mono exactly as it does at boot.
+bool makeNormalTargets(RendererC3D* r) {
+    const AaMode want = wantedAa(r);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        // attempt 1 is the plain target; if that is already what was wanted there
+        // is no second thing to try, and falling through would build it twice.
+        if (attempt == 1 && want.scale == AA_MODE_OFF.scale) return false;
+        const AaMode& m = (attempt == 0) ? want : AA_MODE_OFF;
+        r->rtW = TOP_H * m.hMul;   // fb-width  (240 axis)
+        r->rtH = TOP_W * m.wMul;   // fb-height (400 axis)
+        r->target = C3D_RenderTargetCreate(r->rtW, r->rtH, GPU_RB_RGBA8,
+                                           GPU_RB_DEPTH24_STENCIL8);
+        if (!r->target) continue;
+        const u32 xfer = topTransferFlags(m.scale);
+        C3D_RenderTargetSetOutput(r->target, GFX_TOP, GFX_LEFT, xfer);
+        r->targetR = C3D_RenderTargetCreate(r->rtW, r->rtH, GPU_RB_RGBA8,
+                                            GPU_RB_DEPTH24_STENCIL8);
+        if (r->targetR)
+            C3D_RenderTargetSetOutput(r->targetR, GFX_TOP, GFX_RIGHT, xfer);
+        rememberAa(r, m);
+        return true;
+    }
+    return false;
+}
+
+// The one 800x240 target. There is no right eye in wide mode -- targetR stays
+// null, which is what makes every existing `stereo` check in this file fall back
+// to the single-pass path without a single one of them needing to know about
+// wide mode. Two attempts: the asked AA, then 1x. The wide colour
+// buffer has to sit inside ONE 3 MB VRAM bank (480x800 RGBA8 = 1500 KB) and the
+// vault's 800-column note records exactly that allocation failing behind
+// leftovers, so losing the supersample beats losing the mode.
+bool makeWideTarget(RendererC3D* r) {
+    const AaMode want = wantedAa(r);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        // The fallback only exists if the ask was NOT already the plain target.
+        // With T2K_FORCE_AA=0 the two attempts are the same 240x800 allocation,
+        // so a card that cannot fit it would fail, be dropped, and be asked for
+        // again -- twice the work and twice the log for one answer. Same guard
+        // makeNormalTargets() has for the same reason.
+        if (attempt == 1 && want.scale == AA_MODE_OFF.scale) return false;
+        const AaMode& m = (attempt == 0) ? want : AA_MODE_OFF;
+        r->rtW = TOP_H * m.hMul;
+        r->rtH = TOP_W_WIDE * m.wMul;
+        r->target = C3D_RenderTargetCreate(r->rtW, r->rtH, GPU_RB_RGBA8,
+                                           GPU_RB_DEPTH24_STENCIL8);
+        if (!r->target) continue;
+        C3D_RenderTargetSetOutput(r->target, GFX_TOP, GFX_LEFT, topTransferFlags(m.scale));
+        rememberAa(r, m);
+        return true;
+    }
+    return false;
+}
+
+// Release whatever top targets exist. Transactional callers drop first and build
+// second, so a failed change never leaves half a screen allocated -- and, per the
+// vault note, the old targets have to actually GO before the wide one is asked
+// for: 480x800 will not fit alongside what it replaces.
+void dropTopTargets(RendererC3D* r) {
+    if (r->target)  { C3D_RenderTargetDelete(r->target);  r->target  = nullptr; }
+    if (r->targetR) { C3D_RenderTargetDelete(r->targetR); r->targetR = nullptr; }
+}
+
+// Wait for the GPU queue with no frame in flight. C3D_FrameBegin(0) waits for the
+// queue WITHOUT C3D_FrameSync's vblank wait -- and C3D_FrameSync is the recorded
+// hang path here (09_warp.inc: "never C3D_FrameSync (it hangs on quit)"), so it
+// is not an option. An empty frame draws on no target, so C3D_FrameEnd issues no
+// display transfer and swaps nothing: the picture on the panel simply stays up
+// while the queue drains and the targets move underneath it.
+void drainGpu() {
+    if (aptShouldClose()) return;   // after HOME the GPU belongs to the menu
+    C3D_FrameBegin(0);
+    C3D_FrameEnd(0);
+}
+
+// Take a display mode, or fall back out of one that will not come up. The TARGET
+// FIRST and the mode after it: a wide screen whose target allocation failed has
+// nothing to show, so it would be a black panel. gfxIsWide then confirms libctru
+// actually took the mode -- it reads the same variable gfxSet3D writes, so a
+// later gfxSet3D anywhere would undo it silently.
+//
+// The mode reached is COMMITTED even when its targets failed, so a console with
+// no video memory for wide does not retry the whole dance every frame; the next
+// confirmed change tries again, and a fresh ask from the platform clears the
+// sticky flag (ts_c3d_set_wide_mode).
+void setDisplayMode(RendererC3D* r, int mode) {
+    if (aptShouldClose()) return;   // after HOME the GPU is not ours: the drain would never return
+    drainGpu();                     // before ANY mode change, not only before a realloc
+    const bool oldWide = (r->displayMode == DISPLAY_WIDE);
+    if (mode == DISPLAY_WIDE) {
+        dropTopTargets(r);
+        r->target = nullptr;
+        if (makeWideTarget(r)) gfxSetWide(true);
+        if (!r->target || !gfxIsWide()) {
+            std::printf("[c3d] 800px mode did not come up (%s): staying at 400x240\n",
+                        r->target ? "libctru did not take the wide mode" : "no video memory");
+            dropTopTargets(r);
+            r->wideFailed = true;
+            mode = DISPLAY_STEREO;
+        }
+    }
+    if (mode != DISPLAY_WIDE) {
+        // Coming out of wide the pair is gone; a failed wide attempt may also
+        // have left nothing at all. Either way the 400x240 pair comes back.
+        if (oldWide || !r->target) {
+            dropTopTargets(r);
+            if (!makeNormalTargets(r))
+                std::printf("[c3d] no video memory for the 400x240 targets\n");
+        }
+        // Leaving wide with gfxSetWide(false) already lands in plain 2D, so mono
+        // needs nothing further; stereo asks for its mode back on top of it.
+        // Neither is ever called while wide, and neither is called every frame.
+        if (oldWide) gfxSetWide(false);
+        gfxSet3D(true);
+    }
+    r->displayMode = mode;
+    std::printf("[c3d] display mode: %s, target %dx%d AA=%s (stereo %s)\n",
+                mode == DISPLAY_WIDE ? "800x240 wide" : "400x240 stereo",
+                r->rtW, r->rtH,
+                r->aaScale == GX_TRANSFER_SCALE_X ? "2x1" : "off",
+                r->targetR ? "on" : "off");
+}
+
+// One decision per frame, from the RAW slider -- never from stereo_depth or the
+// 3D style, which change the LOOK and must not be able to strand the panel in
+// wide mode. Wide is wanted only when the platform asked for it, the console can
+// do it, the last attempt did not fail, and the slider is snapped down; anything
+// else is the shipped pair. A change waits MODE_STEADY frames at the new wish so
+// a slider brushing the cutoff does not rebuild targets every other frame; the
+// first change after boot is taken at once.
+void displayModeUpdate(RendererC3D* r) {
+    const bool wideWanted = r->wideAsk && !r->wideFailed;
+    float raw = sliderState();
+    // The bottom of the slider's travel jitters, and an emulator may hand back a
+    // NaN; both mean "down". A float compare outside any loop -- not an R3/T2
+    // site, and it reads the same value the frame's own stereo gate already reads.
+    raw = (raw > WIDE_SLIDER_FLOOR) ? raw : 0.0f;
+    const int wanted = (wideWanted && raw <= 0.0f) ? DISPLAY_WIDE : DISPLAY_STEREO;
+    if (wanted != r->displayMode) {
+        r->modeSteady = (wanted == r->modeWanted) ? r->modeSteady + 1 : 1;
+        r->modeWanted = wanted;
+        if (r->modeSteady >= MODE_STEADY || !r->displayKnown) {
+            r->displayKnown = true;
+            r->modeSteady = 0;
+            // setDisplayMode builds through the same helpers, so it honours a
+            // pending AA change in the same rebuild rather than doing two.
+            setDisplayMode(r, wanted);
+        }
+        return;
+    }
+    r->modeSteady = 0;
+}
+
 } // namespace
+
+
+// 3DS-LOCAL renderer entry point, deliberately NOT in rendering/render.h: that
+// header is the seam EVERY backend implements, and the Vulkan one has no display
+// modes -- a declaration there would either force a stub into t2k_pc or put a
+// one-backend function in a header whose whole rule is "no per-backend
+// knowledge". main_3ds.cpp declares it locally and calls it once per frame with
+// the config value already gated on the console model, so the renderer never has
+// to know which hardware it is on. The options screen draws through
+// ts_render_ui_begin, which has no GameEngine&, so this push -- not a read of
+// engine.wide_800 -- is what makes the row live the moment it is toggled.
+void ts_c3d_set_wide_mode(TsRenderer rr, bool enable) {
+    RendererC3D* r = as_c3d(rr);
+    if (!r || !r->ready || r->wideAsk == enable) return;
+    r->wideAsk = enable;
+    r->wideFailed = false;    // a fresh asking may try the wide target again
+    r->modeSteady = 0;
+}
 
 
 TsRenderer ts_render_create(int width, int height) {
@@ -673,34 +906,25 @@ TsRenderer ts_render_create(int width, int height) {
     // it AAs the more-aliased axis at HALF the fill cost of 2x2 (which quadruples
     // fill and eats ~3MB VRAM alongside the glow targets). Fall back to none only
     // if even the 1.5MB oversized target won't allocate, so we never hard-fail.
-    struct AaMode { int hMul, wMul, scale; const char* name; };
-    static const AaMode AA_MODES[] = {
-        { 2, 1, GX_TRANSFER_SCALE_X,  "2x1" },
-        { 1, 1, GX_TRANSFER_SCALE_NO, "off" },
-    };
-    for (const AaMode& m : AA_MODES) {
-        r->rtW = TOP_H * m.hMul;   // fb-width  (240 axis)
-        r->rtH = TOP_W * m.wMul;   // fb-height (400 axis)
-        r->target = C3D_RenderTargetCreate(r->rtW, r->rtH, GPU_RB_RGBA8,
-                                           GPU_RB_DEPTH24_STENCIL8);
-        if (r->target) {
-            const u32 xfer =
-                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-                GX_TRANSFER_SCALING(m.scale);
-            C3D_RenderTargetSetOutput(r->target, GFX_TOP, GFX_LEFT, xfer);
-            // Right-eye target for stereoscopic 3D (same dims/AA). If it fails to
-            // allocate we simply run mono (left only) — never hard-fail.
-            r->targetR = C3D_RenderTargetCreate(r->rtW, r->rtH, GPU_RB_RGBA8,
-                                                GPU_RB_DEPTH24_STENCIL8);
-            if (r->targetR)
-                C3D_RenderTargetSetOutput(r->targetR, GFX_TOP, GFX_RIGHT, xfer);
-            std::printf("[c3d] AA=%s target %dx%d (stereo %s)\n", m.name, r->rtW, r->rtH,
-                        r->targetR ? "on" : "off");
-            break;
-        }
-    }
+    //
+    // That preference now lives in makeNormalTargets rather than a loop here, so
+    // the boot choice and every later rebuild are the SAME code and cannot drift.
+    //
+    // THE ONE KNOB IS A BUILD FLAG, NOT A SETTING. The engine already picks the
+    // best AA that fits video memory, so there is nothing for a player to choose;
+    // what is worth measuring is the DIFFERENCE between the two arms, which is a
+    // fill/VRAM A/B and belongs to the profiling harness (T2K_FORCE_AA, alongside
+    // T2K_FORCE_SLIDER / T2K_FORCE_WIDE -- see the Makefile). 0 pins the plain 1x1
+    // target; 1 or undefined asks for the shipped 2x1 with its 1x1 fallback, i.e.
+    // exactly what HEAD does. Set before the first target is built, and never
+    // written again.
+#if defined(T2K_FORCE_AA)
+    r->aaAsk = (T2K_FORCE_AA != 0);
+#endif
+    if (makeNormalTargets(r))
+        std::printf("[c3d] AA=%s target %dx%d (stereo %s)\n",
+                    r->aaScale == GX_TRANSFER_SCALE_X ? "2x1" : "off",
+                    r->rtW, r->rtH, r->targetR ? "on" : "off");
     if (!r->target) { std::printf("[c3d] RenderTargetCreate FAILED\n"); return r; }
 
     r->dvlb = DVLB_ParseFile((u32*)ts_c3d_shbin, ts_c3d_shbin_size);

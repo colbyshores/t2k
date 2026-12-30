@@ -10,6 +10,26 @@
 // The build globs *.cpp only, so nothing here is compiled separately.
 // ============================================================================
 
+// ---- CAPACITY-DROP COUNTER (profiling instrument) -------------------------
+// Every geometry emitter in this renderer follows the same rule: when its fixed
+// buffer is full it DROPS the primitive rather than growing or reallocating
+// (see the drop-not-grow notes in 06_builders.inc). That rule is correct and
+// silent, which is the problem -- a scene that overflows the game-over quad
+// budget or the bonus vertex budget loses geometry with no sign on screen and
+// no number in perf.log, so "the busy scene looks thin" is unattributable.
+//
+// This counts the drops so a capture can say whether the caps are being hit at
+// all. It lives HERE, above the builders, because PERF_LOG is not declared until
+// 06_builders.inc -- far below the first drop site -- so the helper cannot test
+// the flag itself. It is therefore an unconditional increment on a path that
+// only runs when a buffer is ALREADY full: one store, on a degenerate branch,
+// in code that is about to return early anyway. Unsigned on purpose: a build
+// that never turns perf_log on would otherwise run a signed counter into
+// undefined overflow at some unbounded later date; this one just wraps.
+// perfAccum (07_perf.inc) reads and zeroes it once per 60-frame window.
+static unsigned g_perfDropCount = 0;
+static inline void perfDrop() { ++g_perfDropCount; }
+
 struct GridDynVert {      // attrs 3,4,5 (written every frame, no position)
     float color[3];       // vertex color rgb (web_brightness pre-scaled)
     float uv0[2];         // texA/tex1 uvs -> TEXTURE0
@@ -357,6 +377,31 @@ struct RendererC3D {
     // Latched by ts_render_ui_begin for ts_render_ui_end's second-eye pass.
     bool  uiStereo = false;
     float uiSlider = 0.0f;
+    // TRUE only between a ts_render_ui_begin that actually opened the frame and
+    // its matching ts_render_ui_end. ui_begin can bail before C3D_FrameBegin --
+    // no top target, which is reachable whenever a target rebuild lost to video
+    // memory -- and ui_end has no way to know that from its own arguments. Without
+    // this it would run C3D_FrameEnd with no frame open, C3D_FrameDrawOn a
+    // possibly-null targetR off a stale uiStereo, and draw the screen FX and the
+    // bottom overlay into nothing: a svcBreak or worse on hardware, on every
+    // menu / level-select / high-score / ending frame until the target came back.
+    // Same rule titleActive already enforces for ts_render_title_begin/end.
+    bool  uiActive = false;
+
+    // Per-frame stereo style/depth scales, latched by the frame-owning calls
+    // that have a GameEngine& (ts_render_frame / ts_render_warp /
+    // ts_render_title_begin) from stereoTerms(engine.stereo_style, depth), and
+    // read by every stereo layer -- including the UI seam (ts_render_ui_begin/
+    // end), which has no engine and so cannot recompute them. Defaults {1,1,1} =
+    // Classic at full depth = the shipped look, so a frame that never latches
+    // (a bare boot menu) still renders the shipped stereo. shearIodK scales the
+    // shear layers' magnitude (fixed-anchor far-field 0.64x); perspIodK scales
+    // the world Mtx_PerspStereoTilt IOD (far-field 0.64x / slope 1.28x once
+    // focusK doubles the screen); focusK scales the world convergence plane.
+    // See 01_constants.inc for why the world and shear scales differ.
+    float stereoShearIodK = 1.0f;
+    float stereoPerspIodK = 1.0f;
+    float stereoFocusK    = 1.0f;
 
     // Per-level grid textures (texSet = level % GRID_NUM_TEX), generated lazily
     // on first visit and cached (matches the GL oracle's levelTexturesA_/B_ set).
