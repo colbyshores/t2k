@@ -676,7 +676,13 @@ void Menu::render(TsRenderer r, int frame) {
     // there rather than reproducing a literal here. 0.44 clears it with room
     // for the glow halo. Other screens keep the layout they have always had.
     const float rowsY = titleScreen ? 0.44f : 0.80f;
-    const float step = (cnt > 8) ? 0.058f : 0.075f;   // tighten when many items
+    float step = (cnt > 8) ? 0.058f : 0.075f;   // tighten when many items
+    // Keep the last row above the footer line below, whose glyphs reach
+    // y = 0.13. The 3DS Options list is 13 rows once Arcade is unlocked; at the
+    // fixed step its "Back" would be drawn through the updater's status.
+    constexpr float LAST_ROW_Y = 0.162f;
+    if (cnt > 1 && rowsY - (float)(cnt - 1) * step < LAST_ROW_Y)
+        step = (rowsY - LAST_ROW_Y) / (float)(cnt - 1);
     const float ts = (cnt > 8) ? 0.024f : 0.028f;
     drawRows(r, frame, scr, 0.6666f, rowsY, step, ts, 1.0f);
     // THE FOOTER: one line at the bottom of the full-screen menu, supplied by
