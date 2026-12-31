@@ -146,7 +146,8 @@ static void perfAccum(u64 t0, u64 tGxf, u64 tGlt, u64 tGtx, u64 tGrid,
     static int    n = 0, sample = 0;
     static float cpuSum = 0, waitSum = 0, totSum = 0, cpuMax = 0;
     static float buildSum = 0, issueSum = 0;   // pre-FrameBegin build vs post-FrameBegin draw-issue
-    static float gSum=0, txSum=0, eSum=0, lSum=0, fSum=0, ptSum=0;   // sub-phase avg accumulators
+    static float gSum=0, txSum=0, eSum=0, lSum=0, fSum=0;   // sub-phase avg accumulators
+    static float ptSum=0;   // on its own: audit_r11_idiv reads only the first name of a declaration
     static float genSum = 0, expSum = 0;   // PoC
     // gw = drawGlowWire, accumulated across BOTH eyes. It lives in `issue`, not
     // in `line`, which is why a whole investigation aimed at the line stage
