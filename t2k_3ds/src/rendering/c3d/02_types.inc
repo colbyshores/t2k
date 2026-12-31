@@ -390,15 +390,13 @@ struct RendererC3D {
 
     // Per-frame stereo style/depth scales, latched by the frame-owning calls
     // that have a GameEngine& (ts_render_frame / ts_render_warp /
-    // ts_render_title_begin) from stereoTerms(engine.stereo_style, depth), and
+    // ts_render_title_begin) from stereoTerms / stereoWorldTerms (01_constants.inc), and
     // read by every stereo layer -- including the UI seam (ts_render_ui_begin/
     // end), which has no engine and so cannot recompute them. Defaults {1,1,1} =
     // Classic at full depth = the shipped look, so a frame that never latches
     // (a bare boot menu) still renders the shipped stereo. shearIodK scales the
-    // shear layers' magnitude (fixed-anchor far-field 0.64x); perspIodK scales
-    // the world Mtx_PerspStereoTilt IOD (far-field 0.64x / slope 1.28x once
-    // focusK doubles the screen); focusK scales the world convergence plane.
-    // See 01_constants.inc for why the world and shear scales differ.
+    // shear layers' magnitude; perspIodK and focusK scale the world perspective's
+    // IOD and screen plane (stereoWorldTerms, 01_constants.inc).
     float stereoShearIodK = 1.0f;
     float stereoPerspIodK = 1.0f;
     float stereoFocusK    = 1.0f;

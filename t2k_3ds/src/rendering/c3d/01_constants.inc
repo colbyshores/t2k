@@ -163,63 +163,71 @@ constexpr float STEREO_MAX_IOD = 0.10f;
 constexpr float STEREO_SCREEN  = 2.0f;
 
 // ---- selectable 3D styles (GameConfig::stereo_style / engine.stereo_style) --
-// The two looks, using n2o-remastered as the behavioural reference (n2o_core/
-// src/game/view.c: DEEP_GLASS 2.0, DEEP_PARALLAX 0.64, deep default true).
+// CLASSIC is the shipped look: the zero-parallax plane sits STEREO_SCREEN *
+// halfTan ~ 1.67 world units from the eye, in front of the whole web, so the
+// game reads as a picture set back behind the glass (about 9 px at the ship,
+// 12 px at infinity, slider and depth at full).
 //
-// WHAT DEEP ACTUALLY DOES (corrected after adversarial review -- the earlier
-// wording here claimed the ship "stands in front of the glass", which is FALSE
-// for T2K's camera). The WORLD perspective's zero-parallax plane sits at roughly
-// STEREO_SCREEN/scale ~ 1.67 world units in Classic; Deep doubles that distance
-// (focusK = 2.0) to ~3.33. T2K's camera standoff is 5.25 lanes (camera.h
-// STANDOFF), so the SHIP STAYS BEHIND THE GLASS in both styles -- Deep only
-// pulls geometry nearer than ~3.33 (the closest tube walls / near gates) out in
-// front of the panel. It is a stronger, more front-weighted read, not a
-// pop-the-player-out effect.
+// DEEP puts the screen plane BEYOND the ship: at twice the eye's distance to the
+// web's near rim, with STEREO_DEEP_FAR_PX of left/right disparity at infinity.
+// The ship and rim then stand that many pixels in FRONT of the glass and the far
+// end of the tube about half as many behind it. This is n2o-remastered's rule
+// (view.c: zero plane at DEEP_GLASS x the ship distance, 12.8 px far field).
+// Its two multipliers alone do not carry over: they assume Classic already has
+// the zero plane at the ship, and T2K's has it far nearer.
+//
+// Only the gameplay world (and the web shards that fly on into a bonus round)
+// is Deep. Title, bonus-round, pause and game-over layers anchor to fixed focus
+// planes and run at Classic strength in both styles.
 //
 // `depth` (0..100) scales stereo STRENGTH (d = depth*0.01). The display mode
 // (mono/stereo) is still chosen from the RAW hardware slider everywhere it is
 // read, so depth 0 flattens the effect toward mono WITHOUT moving the
-// convergence plane and never forces mono (the n2o split: eyes get
+// screen plane and never forces mono (the n2o split: eyes get
 // raw_slider * depth_factor, mode judged on raw_slider alone).
-//
-// THREE scales, not one: the world perspective and the shear layers share the
-// style/depth INPUTS but cannot share a single output scale.
-//   * World perspective (Mtx_PerspStereoTilt): far-field per-eye disparity is
-//     iod*scale/(2*screen). Deep must land at 0.64x Classic far-field WHILE
-//     screen is doubled, so its IOD must be 0.64*2.0 = 1.28x (perspIodK), NOT
-//     0.64x -- doubling screen already halves the far field, so a 0.64x IOD
-//     would land at 0.32x. The zero-plane slope is iod itself, so Deep's slope
-//     is 1.28x Classic. This is n2o's apart=0.64 with apart*convergence=1.28.
-//   * Shear layers (title/logo, warp strokes/river/rail/chamber, pause melt/box,
-//     gameover melt/text, UI batch): these anchor to FIXED UI focus planes
-//     (WARP_FOCUS_ZEYE / BOX_ZEYE / MELT_ZEYE / GO_*_ZEYE / RAIL_FOCUS_EYE_Z)
-//     that the comfort law keeps put -- text and reticles must not drift with the
-//     convergence. Their shear magnitude scales by shearIodK = 0.64*d and their
-//     far-field lands at 0.64x with NO convergence term.
-// Classic at depth 100 returns {1,1,1} -- byte-for-byte today's shipped look.
-constexpr float STEREO_DEEP_GLASS    = 2.0f;   // convergence / zero-parallax scale
-constexpr float STEREO_DEEP_PARALLAX = 0.64f;  // far-field parallax scale
+constexpr float STEREO_DEEP_PLANE_K = 2.0f;    // screen plane / eye-to-rim distance
+constexpr float STEREO_DEEP_FAR_PX  = 12.8f;   // L-R disparity at infinity, px
+// The plane follows the eye, so it needs limits. MIN: the exit dive carries the
+// eye into the tube, and the plane must close in with it or the walls passing
+// the camera split into two images. MAX: the farthest view's plane; the level
+// arrival starts the eye hundreds of units back.
+constexpr float STEREO_DEEP_PLANE_MIN = 2.0f;
+constexpr float STEREO_DEEP_PLANE_MAX =
+    STEREO_DEEP_PLANE_K * (ts::tscam::STANDOFF + ts::tscam::VIEWS[2].z);
+// The starfield's own limit. Stars are backdrop and stream right past the eye
+// during a transition; a near plane keeps them behind the web and holds a star
+// one unit from the camera to about 32 px instead of over 200.
+constexpr float STEREO_DEEP_STAR_PLANE_MAX = 3.5f;
 
+// shearIodK scales the CPU-sheared layers; perspIodK multiplies STEREO_MAX_IOD
+// and focusK multiplies STEREO_SCREEN for the world perspective.
 struct StereoTerms { float shearIodK; float perspIodK; float focusK; };
 
-// Shared INPUTS (style/depth), separate OUTPUT scales -- see the block above for
-// why world perspective and shear layers cannot share one scale. Callers multiply
-// their existing constant by the component that matches their layer; they never
-// replace it. `style`/`depth` are the engine's already-clamped mirror fields
-// (config_apply.cpp). An unknown style falls through to Deep, matching
-// config_apply's normalisation.
-inline StereoTerms stereoTerms(int style, int depth) {
+// Classic: every layer, and the flat layers of both styles.
+inline StereoTerms stereoTerms(int depth) {
     const float d = (float)depth * 0.01f;   // 0..1 strength
-    StereoTerms t;
-    if (style == ts::STEREO_STYLE_CLASSIC) {
-        t.shearIodK = d;
-        t.perspIodK = d;
-        t.focusK    = 1.0f;
-    } else {   // Deep (the default, and any unexpected value)
-        t.shearIodK = STEREO_DEEP_PARALLAX * d;
-        t.perspIodK = STEREO_DEEP_PARALLAX * STEREO_DEEP_GLASS * d;   // 1.28*d
-        t.focusK    = STEREO_DEEP_GLASS;
-    }
+    return StereoTerms{d, d, 1.0f};
+}
+
+// The world perspective. `eyeZ` is the eye's distance to the near rim (negative
+// once the dive is past it), `fovDeg` the projection's vertical field of view.
+// An unknown style falls through to Deep, matching config_apply's normalisation.
+inline StereoTerms stereoWorldTerms(int style, int depth, float eyeZ, float fovDeg,
+                                    float planeMax = STEREO_DEEP_PLANE_MAX) {
+    StereoTerms t = stereoTerms(depth);
+    if (style == ts::STEREO_STYLE_CLASSIC) return t;
+    float plane = STEREO_DEEP_PLANE_K * eyeZ;
+    if (plane < STEREO_DEEP_PLANE_MIN) plane = STEREO_DEEP_PLANE_MIN;
+    if (plane > planeMax) plane = planeMax;
+    // citro3d's zero plane is at `screen` x the half-width tangent it builds from
+    // (fov, aspect), not at `screen`.
+    const float half = fovDeg * ((float)M_PI / 360.0f);
+    const float halfTan = ts::fastSin(half) / ts::fastCos(half)
+                        * ((float)TOP_W / (float)TOP_H);
+    t.focusK    = plane / (halfTan * STEREO_SCREEN);
+    // disparity at infinity (px) = (TOP_W / 2) * iod / plane
+    t.perspIodK = STEREO_DEEP_FAR_PX * plane / ((float)(TOP_W / 2) * STEREO_MAX_IOD)
+                * t.shearIodK;
     return t;
 }
 

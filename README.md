@@ -27,7 +27,7 @@ To put the CIA on a console, see [Installing on hardware](#installing-on-hardwar
 ## What's new in v1.13
 
 - **800px Mode** (Options, off by default): with the 3D slider all the way down, the top screen shows one picture at double horizontal resolution. Raise the slider and stereoscopic 3D comes back. The original 2DS cannot do this, so the row is not shown there.
-- **3D Style** and **3D Depth** (Options): Deep, the new default, pushes the scene back behind the screen; Classic is the earlier look. 3D Depth sets how strong the effect is. Consoles without a 3D screen do not show these rows.
+- **3D Style** and **3D Depth** (Options): Deep, the default, brings your ship and the near edge of the web out in front of the screen and runs the tube back behind it; Classic keeps the whole picture behind the screen. 3D Depth sets how strong the effect is. Consoles without a 3D screen do not show these rows.
 - The soundtrack is now one loudness from track to track. The Space Giraffe tracks were much louder than the rest and crackled.
 - Original 2DS: the picture no longer goes black while the game keeps running. Its two screens share one backlight, which the game was switching off.
 - In-game updates download over several connections at once, and the whole file is checked before it is installed.

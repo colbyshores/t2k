@@ -407,10 +407,13 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     float slider = sliderState();
     bool stereo = (r->targetR != nullptr) && (slider > 0.001f);
     // Latch this frame's style/depth scales from the shared helper. Classic at
-    // depth 100 -> {1,1,1} = the shipped look exactly; Deep -> {0.64, 1.28, 2.0}.
-    // These are also read back by the no-engine UI seam (ts_render_ui_begin/end)
-    // and the pause/gameover shears below, so ONE computation drives every layer.
-    const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+    // depth 100 -> {1,1,1} = the shipped look exactly; Deep moves the world
+    // perspective's screen plane with the eye. The latches are also read back by
+    // the no-engine UI seam (ts_render_ui_begin/end) and the pause/gameover
+    // shears below.
+    const float fovDegS = engine.fov_deg > 1.0f ? engine.fov_deg : GRID_FOV_DEG;
+    const StereoTerms st = stereoWorldTerms(engine.stereo_style, engine.stereo_depth,
+                                            engine.world_trans.z, fovDegS);
     r->stereoShearIodK = st.shearIodK;
     r->stereoPerspIodK = st.perspIodK;
     r->stereoFocusK    = st.focusK;
@@ -428,13 +431,23 @@ void ts_render_frame(TsRenderer rr, ts::GameEngine& engine) {
     if (stereo) {
         C3D_Mtx pL, pR;
         const float iod = slider * STEREO_MAX_IOD * st.perspIodK;
-        const float fovDegS = engine.fov_deg > 1.0f ? engine.fov_deg : GRID_FOV_DEG;
         Mtx_PerspStereoTilt(&pL, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
                             1.0f, 50.0f, -iod, STEREO_SCREEN * st.focusK, false);
         Mtx_PerspStereoTilt(&pR, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
                             1.0f, 50.0f,  iod, STEREO_SCREEN * st.focusK, false);
         Mtx_Multiply(&gridMvpL, &pL, &view);
         Mtx_Multiply(&gridMvpR, &pR, &view);
+        if (engine.stereo_style != ts::STEREO_STYLE_CLASSIC) {
+            // Deep: the stars get their own, nearer screen plane.
+            const StereoTerms ss = stereoWorldTerms(engine.stereo_style, engine.stereo_depth,
+                                                    engine.world_trans.z, fovDegS,
+                                                    STEREO_DEEP_STAR_PLANE_MAX);
+            const float starIod = slider * STEREO_MAX_IOD * ss.perspIodK;
+            Mtx_PerspStereoTilt(&pL, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
+                                1.0f, 50.0f, -starIod, STEREO_SCREEN * ss.focusK, false);
+            Mtx_PerspStereoTilt(&pR, C3D_AngleFromDegrees(fovDegS), (float)TOP_W / (float)TOP_H,
+                                1.0f, 50.0f,  starIod, STEREO_SCREEN * ss.focusK, false);
+        }
         Mtx_Multiply(&starMvpL, &pL, &starView);
         Mtx_Multiply(&starMvpR, &pR, &starView);
     }

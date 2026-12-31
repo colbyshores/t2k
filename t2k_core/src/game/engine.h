@@ -23,10 +23,10 @@ enum class GameState {
 
 // ---- Stereo 3D style + depth (3DS) ----------------------------------------
 // The two selectable 3D looks (GameConfig::stereo_style) and the strength dial
-// range (GameConfig::stereo_depth). Deep pushes the zero-parallax plane x2
-// behind the glass and pulls parallax to x0.64 (n2o view.c DEEP_GLASS /
-// DEEP_PARALLAX); Classic is the shipped look. The renderer turns these into
-// convergence/IOD scales in c3d/01_constants.inc (stereoTerms).
+// range (GameConfig::stereo_depth). Deep puts the zero-parallax plane beyond the
+// ship, at twice the eye's distance to the web, so the near web stands in front
+// of the screen (n2o view.c's rule); Classic sets the whole picture behind it.
+// The renderer works these out in c3d/01_constants.inc (stereoWorldTerms).
 constexpr int STEREO_STYLE_DEEP    = 0;
 constexpr int STEREO_STYLE_CLASSIC = 1;
 constexpr int STEREO_STYLE_COUNT   = 2;

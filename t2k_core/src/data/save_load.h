@@ -272,13 +272,10 @@ struct GameConfig {
     // user strength dial, using n2o-remastered as the behavioural reference
     // (n2o_core/src/game/view.c: DEEP_GLASS 2.0 / DEEP_PARALLAX 0.64, deep
     // default true).
-    //   stereo_style: 0 = Deep (world zero-parallax plane pushed x2 further
-    //                          behind the glass -- ~1.67 to ~3.33 world units --
-    //                          with far-field parallax pulled to x0.64; the ship
-    //                          itself stays behind the glass because the camera
-    //                          standoff is 5.25, so only nearer tube geometry
-    //                          pops in front), 1 = Classic (the shipped look,
-    //                          unchanged).
+    //   stereo_style: 0 = Deep (screen plane at twice the eye-to-web
+    //                          distance: the ship and near rim stand in front of
+    //                          the screen, the far end of the tube behind it),
+    //                          1 = Classic (the whole picture behind the screen).
     //   stereo_depth: 0..100 stereo STRENGTH, 100 = today's tuned IOD. It scales
     //                          the interocular separation only -- NOT the
     //                          convergence plane -- and the display mode

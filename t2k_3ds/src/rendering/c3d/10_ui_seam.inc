@@ -156,9 +156,9 @@ void ts_render_title_begin(TsRenderer rr, ts::GameEngine& engine) {
     const bool  stereo = (r->targetR != nullptr) && (slider > 0.001f);
     r->titleStereo = stereo;
     // Latch the frame's style/depth scales (the title logo shears below, and the
-    // menu text batched after this call, read them). Classic-at-depth-100 = {1,1,1}.
+    // menu text batched after this call, read them). Classic in both styles.
     {
-        const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+        const StereoTerms st = stereoTerms(engine.stereo_depth);
         r->stereoShearIodK = st.shearIodK; r->stereoPerspIodK = st.perspIodK;
         r->stereoFocusK    = st.focusK;
     }
@@ -292,9 +292,12 @@ void ts_render_warp(TsRenderer rr, ts::GameEngine& engine) {
     const bool isGates = !isRail;
 
     // Latch the frame's style/depth scales once; the round's world grid and every
-    // shear below read them back. Classic-at-depth-100 = {1,1,1} = the shipped look.
+    // shear below read them back. The shears are Classic strength in both styles;
+    // the world grid (the shatter stragglers) keeps gameplay's stereo.
     {
-        const StereoTerms st = stereoTerms(engine.stereo_style, engine.stereo_depth);
+        const StereoTerms st = stereoWorldTerms(
+            engine.stereo_style, engine.stereo_depth, engine.world_trans.z,
+            engine.fov_deg > 1.0f ? engine.fov_deg : GRID_FOV_DEG);
         r->stereoShearIodK = st.shearIodK; r->stereoPerspIodK = st.perspIodK;
         r->stereoFocusK    = st.focusK;
     }
