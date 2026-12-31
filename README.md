@@ -16,9 +16,9 @@ The published build is a single Nintendo 3DS CIA, hosted on archive.org.
 | Item page | <https://archive.org/details/t2k-3ds> |
 | FBI QR code | <https://archive.org/download/t2k-3ds/t2k_cia_qr.png> |
 | Size | 230,159,296 bytes (219.5 MiB) |
-| SHA-256 | `d4efcf2fbc484d920871ead42c646a39c2ad4d994a34ddb1beb73caa800f090a` |
+| SHA-256 | `686dc50b9828fcb80b2a663d4d18cad88f080b7139d7809c4b8153d1744e3301` |
 
-The size and hash above are for the **currently published build**, tagged [`v1.13`](https://github.com/colbyshores/t2k/releases/tag/v1.13) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA is repackaged for each release; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
+The size and hash above are for the **currently published build**, tagged [`v1.14`](https://github.com/colbyshores/t2k/releases/tag/v1.14) and packaged by `t2k_3ds/tools/build_production.sh`. The CIA is repackaged for each release; use the SHA-256 to identify the exact build. The archive.org item publishes the same hash in its description so you can verify downloads. The announcement post, with screenshots and the QR code as a gallery image, is [on r/3dshomebrew](https://www.reddit.com/r/3dshomebrew/comments/1wulzrd/t2k_psychedelic_tube_shooter/).
 
 **Performance in stereoscopic 3D:** approximately 25–30 fps on Old 3DS and 50–60 fps on New 3DS.
 
