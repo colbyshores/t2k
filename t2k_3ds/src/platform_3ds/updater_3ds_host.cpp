@@ -16,6 +16,9 @@
 #include "t2k_version.h"
 
 #ifdef THREEDS_UPDATER
+#include <3ds.h>
+#include <malloc.h>
+
 #include "3ds_updater/updater.h"
 #endif
 
@@ -126,6 +129,13 @@ void initAndCheck() {
 #ifdef THREEDS_UPDATER
     if (g_up) return;
     seedDefaultConfig();
+    // The updater's failures on the 64 MiB console have been memory failures,
+    // and the library does not log how much there was.
+    char mem[64];
+    const u32 used = (u32)mallinfo().uordblks;   // the heap its buffers and stack come from
+    std::snprintf(mem, sizeof(mem), "init: main heap free %lu KB",
+                  (unsigned long)((envGetHeapSize() - used) / 1024));
+    updater_host_log(mem);
     if (!updater_init(&kHostInfo)) {
         updater_host_log("init refused; update checking off");
         return;

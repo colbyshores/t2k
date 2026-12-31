@@ -224,6 +224,9 @@ ifneq ($(HAVE_UPDATER),)
 # poll/inet_pton/getsockname out of libctru's soc layer. -lz is curl's own
 # dependency and comes last, after the libraries that need it.
 LIBS := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto $(LIBS) -lz
+# The updater supplies __wrap_poll: without the wrap libcurl blocks inside the
+# socket service and downloads stay slow.
+LDFLAGS += -Wl,--wrap=poll
 endif
 
 #---------------------------------------------------------------------------------
@@ -544,14 +547,15 @@ $(VERSION_HDR): $(CIA_DIR)/VERSION $(CURDIR)/tools/cia_version.py | $(BUILD)
 # The updater's host seam reads the version triple out of that header.
 $(BUILD)/updater_3ds_host.o: $(VERSION_HDR)
 
-# The vendored updater is upstream code with ONE T2K patch kept in-tree:
-# SOC_BUFFER_SIZE 4 MiB -> 1 MiB so the 128 KiB worker thread fits the 64 MiB
-# application heap (upstream 4 MiB made threadCreate fail on device), plus
-# the free-app-KB figure in the threadCreate-failure log and the amExit on
-# that path. Re-vendoring upstream must re-apply that patch. Its warnings are
-# upstream's, not ours: the deprecated curl option it uses is still what this
-# portlib ships, and the rest are style noise. Silenced HERE, for that one
-# object, so the tree's own warnings keep their meaning.
+# The vendored updater is the exact upstream tree at
+# ea803fa339e438a186ce524f8329eb103ac9669a, with no local patch. NEVER pin
+# e5022fe or 753a5e4: their multi-connection copy damages downloads. T2K's old
+# patch is accounted for: the 1 MiB SOC arena is upstream, the free-memory figure
+# is logged by updater_3ds_host.cpp, and updater_shutdown() closes the AM session
+# a failed threadCreate leaves open. Its warnings are upstream's, not ours: the
+# deprecated curl option it uses is still what this portlib ships, and the rest
+# are style noise. Silenced HERE, for that one object, so the tree's own warnings
+# keep their meaning.
 $(BUILD)/updater_3ds.o: CXXFLAGS += -Wno-deprecated-declarations \
 	-Wno-missing-field-initializers -Wno-unused-function -Wno-unused-but-set-variable
 

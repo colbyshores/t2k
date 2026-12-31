@@ -1,0 +1,24 @@
+# The roots embedded in include/3ds_updater/updater_ca.h, by their file name in
+# the system trust store (/etc/ssl/certs/<name>.pem, Debian/Ubuntu ca-certificates).
+# Needed today (tools/check_ca_bundle.sh proves each endpoint):
+Go_Daddy_Root_Certificate_Authority_-_G2
+Sectigo_Public_Server_Authentication_Root_E46
+ISRG_Root_X1
+# Headroom: the major public roots, RSA and ECC, so a host that changes its
+# certificate authority does not cut shipped consoles off from updates.
+Starfield_Root_Certificate_Authority_-_G2
+Sectigo_Public_Server_Authentication_Root_R46
+USERTrust_RSA_Certification_Authority
+USERTrust_ECC_Certification_Authority
+ISRG_Root_X2
+DigiCert_Global_Root_G2
+DigiCert_Global_Root_G3
+GTS_Root_R1
+GTS_Root_R3
+GTS_Root_R4
+Amazon_Root_CA_1
+Amazon_Root_CA_2
+Amazon_Root_CA_3
+Amazon_Root_CA_4
+GlobalSign_Root_R46
+GlobalSign_Root_E46
